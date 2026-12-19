@@ -9,3 +9,7 @@ Einrichtung im Betrieb: Weitere Informationen findest du in der [Installationsan
 
 # Bitte beachten!
 Das Programm ist noch nicht auf einem Netzlaufwerk getestet. Für einen Produktiveinsatz in einer Stadtverwaltung muss zwingend der Datenschutzbeauftragte und ggfls. auch die Personalvertretung einbezogen werden. Sie können aber den Quellcode nutzen und das Programm weiterentwickeln.
+
+Eine unsignierte Datei kann hier heruntergeladen werden: 
+Windows wird diese als Sicherheitsrisiko darstellen. Später ist die Signierung mit SighPath vorgesehen, damit diese Sicherheitsmeldungen unterbleiben.
+
