@@ -1,0 +1,38 @@
+name: CI
+
+# Bei jedem Push auf main und bei jedem Pull Request: testen und bauen (unsigniert).
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Testen und bauen (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Quellcode holen
+        uses: actions/checkout@v7
+
+      - name: Rust (stable) bereitstellen
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Release-Build
+        run: cargo build --release --locked
+
+      - name: Unsignierte exe als Artefakt (14 Tage)
+        uses: actions/upload-artifact@v7
+        with:
+          name: eVlo-unsigned-ci
+          path: target/release/eVlo.exe
+          retention-days: 14
+          if-no-files-found: error

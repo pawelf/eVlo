@@ -1,0 +1,160 @@
+name: Release
+
+# Ein Release entsteht, indem ein Versions-Tag gepusht wird, z. B. v1.0.0
+# (Version in Cargo.toml vorher anpassen, Tag und Cargo.toml müssen übereinstimmen).
+#
+# Ablauf:  build (Windows)  ->  sign (SignPath)  ->  release (GitHub-Release)
+#
+# - "Run workflow" von Hand (workflow_dispatch) baut und signiert nur, erstellt aber KEIN Release.
+#   Praktisch zum Ausprobieren der SignPath-Anbindung (z. B. mit der Policy "test-signing").
+# - Ist SignPath noch nicht eingerichtet (Variable SIGNPATH_ORGANIZATION_ID fehlt), wird der Signier-Schritt
+#   übersprungen und das Release als *Vorabversion* mit dem Hinweis "NICHT signiert" veröffentlicht.
+# - Ist SignPath eingerichtet und die Signatur scheitert oder wird abgelehnt, wird NICHTS veröffentlicht.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Bauen und testen (Windows)
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Quellcode holen
+        uses: actions/checkout@v7
+
+      - name: Version aus Cargo.toml lesen und gegen den Tag prüfen
+        id: version
+        shell: pwsh
+        run: |
+          $m = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version laut Cargo.toml: $v"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            Write-Error "Der Tag '$env:GITHUB_REF_NAME' passt nicht zur Version '$v' in Cargo.toml."
+            exit 1
+          }
+
+      - name: Rust (stable) bereitstellen
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Release-Build
+        run: cargo build --release --locked
+
+      - name: Paket für die Signatur vorbereiten
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/unsigned -Force | Out-Null
+          Copy-Item target/release/eVlo.exe dist/unsigned/eVlo.exe
+
+      # Muss auf dem GitHub-Server liegen, damit SignPath die Datei von dort abholt und die Herkunft prüft.
+      - name: Unsignierte exe hochladen
+        id: upload-unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: eVlo-unsigned
+          path: dist/unsigned/eVlo.exe
+          if-no-files-found: error
+
+  sign:
+    name: Signieren (SignPath)
+    needs: build
+    # Nur wenn SignPath eingerichtet ist (Repository-Variable gesetzt, siehe README)
+    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Signaturanfrage an SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'evlo' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          # Release-Policies verlangen oft eine manuelle Freigabe in SignPath: großzügig warten (1 Stunde)
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: Signatur prüfen
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature signed/eVlo.exe
+          Write-Host "Signaturstatus : $($sig.Status)"
+          Write-Host "Zertifikat     : $($sig.SignerCertificate.Subject)"
+          # Mit einem Testzertifikat ist der Status nicht "Valid" – eine fehlende Signatur ist aber immer ein Fehler.
+          if ($sig.Status -eq 'NotSigned') {
+            Write-Error 'eVlo.exe ist nicht signiert.'
+            exit 1
+          }
+
+      - name: Signierte exe hochladen
+        uses: actions/upload-artifact@v7
+        with:
+          name: eVlo-signed
+          path: signed/eVlo.exe
+          if-no-files-found: error
+
+  release:
+    name: GitHub-Release veröffentlichen
+    needs: [build, sign]
+    # Nur bei Tags; signiert, oder (wenn SignPath nicht eingerichtet ist) als Vorabversion
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Quellcode holen (für die Anleitung)
+        uses: actions/checkout@v7
+
+      - name: Exe herunterladen
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.sign.result == 'success' && 'eVlo-signed' || 'eVlo-unsigned' }}
+          path: release
+
+      - name: Release erstellen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.sign.result == 'success' }}
+        run: |
+          cd release
+          sha256sum eVlo.exe > eVlo.exe.sha256
+          cd ..
+          if [ "$SIGNED" = "true" ]; then
+            STATUS="digital signiert (SignPath)"
+            FLAGS=""
+          else
+            STATUS="NICHT signiert (SignPath ist noch nicht eingerichtet) - nur zum Testen"
+            FLAGS="--prerelease"
+          fi
+          {
+            echo "eVlo $TAG"
+            echo
+            echo "- Status der Datei: $STATUS"
+            echo "- Installation und Einrichtung: siehe INSTALLATION.md"
+            echo "- Prüfsumme (SHA-256): $(cut -d' ' -f1 release/eVlo.exe.sha256)"
+          } > notes.md
+          gh release create "$TAG" release/eVlo.exe release/eVlo.exe.sha256 docs/INSTALLATION.md \
+            --title "eVlo $TAG" --notes-file notes.md $FLAGS
