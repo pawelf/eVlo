@@ -1,0 +1,27 @@
+[package]
+name = "evlo"
+version = "1.0.0"
+edition = "2021"
+description = "eVlo – Fachanwendung für Verfahrenslotsen (§ 10b SGB VIII)"
+publish = false
+
+[[bin]]
+name = "eVlo"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.29"
+egui = "0.29"
+egui_extras = { version = "0.29", features = ["datepicker"] }
+chrono = "0.4"
+rust_xlsxwriter = "0.79"
+calamine = "0.30"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+whoami = "1"
+
+[profile.release]
+opt-level = 3
+strip = true
+codegen-units = 16
