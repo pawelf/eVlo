@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Artifact-Konfiguration für SignPath.
+  Diesen Inhalt in SignPath einfügen: Projekt -> Artifact configurations -> Add -> XML einfügen (als Standard markieren).
+  GitHub-Artefakte sind ZIP-Archive, daher ist <zip-file> das Wurzelelement.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="eVlo.exe">
+      <authenticode-sign/>
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
