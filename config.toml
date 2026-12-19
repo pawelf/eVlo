@@ -1,0 +1,3 @@
+# Windows: C-Laufzeit fest einbinden, damit auf den PCs kein "Visual C++ Redistributable" nötig ist
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
