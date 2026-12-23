@@ -15,5 +15,6 @@ Das Programm ist noch nicht auf einem Netzlaufwerk getestet. Für einen Produkti
 
 Eine unsignierte Datei kann hier heruntergeladen werden: 👉 **[Download latest release for Windows](../../releases/latest)**
 
-Windows wird diese als Sicherheitsrisiko darstellen. Später ist die Signierung mit SighPath vorgesehen, damit diese Sicherheitsmeldungen unterbleiben.
+Windows wird diese als Sicherheitsrisiko darstellen. Später ist die Signierung mit Certum Open Source Code Signing  vorgesehen, 
+damit diese Sicherheitsmeldungen unterbleiben.
 
