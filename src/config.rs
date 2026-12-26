@@ -22,33 +22,26 @@ fn base_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".config").join("verfahrenslotsen"))
 }
 
-/// Lokaler Standardpfad für den Einzel-PC-Betrieb (Dokumente\Verfahrenslotsen\Datenerfassung_VL_Export.xlsx).
+/// Lokaler Standardordner für den Einzel-PC-Betrieb.
 pub fn default_local_excel_path() -> PathBuf {
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        if !profile.trim().is_empty() {
-            return PathBuf::from(profile)
-                .join("Documents")
-                .join("Verfahrenslotsen")
-                .join("Datenerfassung_VL_Export.xlsx");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join("Verfahrenslotsen")
-                .join("Datenerfassung_VL_Export.xlsx");
-        }
-    }
-    PathBuf::from("Datenerfassung_VL_Export.xlsx")
+    let home = std::env::var("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Documents"))
+        .or_else(|_| std::env::var("HOME").map(PathBuf::from))
+        .unwrap_or_default();
+    let dir = home.join("Verfahrenslotsen");
+    let _ = fs::create_dir_all(&dir);
+    dir
 }
 
-/// Liefert den konfigurierten Pfad oder – falls leer – den lokalen Einzel-PC-Standardpfad.
+/// Konfigurierter Ordner; ein alter Pfad zur .xlsx wird auf deren Ordner umgesetzt.
 pub fn effective_excel_path(configured: &str) -> String {
-    let trimmed = configured.trim();
-    if trimmed.is_empty() {
-        default_local_excel_path().to_string_lossy().to_string()
-    } else {
-        trimmed.to_string()
+    let t = configured.trim();
+    if t.is_empty() {
+        return default_local_excel_path().to_string_lossy().to_string();
+    }
+    match t.to_lowercase().ends_with(".xlsx") {
+        true => t[..t.rfind(['\\', '/']).unwrap_or(0)].to_string(),
+        false => t.to_string(),
     }
 }
 
@@ -98,6 +91,6 @@ mod tests {
     #[test]
     fn fallback_liefert_pfad() {
         let eff = effective_excel_path("   ");
-        assert!(eff.ends_with("Datenerfassung_VL_Export.xlsx"));
+        assert!(eff.ends_with("Verfahrenslotsen"));
     }
 }

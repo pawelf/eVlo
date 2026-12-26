@@ -36,3 +36,13 @@ jobs:
           path: target/release/eVlo.exe
           retention-days: 14
           if-no-files-found: error
+
+      - name: Slint-Prototyp bauen
+        run: cargo build --release --manifest-path slint-prototyp/Cargo.toml
+
+      - name: Slint-Prototyp als Artefakt
+        uses: actions/upload-artifact@v7
+        with:
+          name: eVlo-slint-prototyp
+          path: slint-prototyp/target/release/evlo-slint.exe
+          retention-days: 14

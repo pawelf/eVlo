@@ -470,7 +470,8 @@ pub struct AppState {
     pub contacts: Vec<CrmContactEntry>,
     pub period_from: String,
     pub period_to: String,
-    pub excel_path: String,
+    #[serde(alias = "excel_path")]
+    pub data_dir: String,
     #[serde(skip)]
     pub status_msg: String,
 }
@@ -564,7 +565,7 @@ impl Default for AppState {
             contacts: Vec::new(),
             period_from: "2026-01-01".into(),
             period_to: "2026-12-31".into(),
-            excel_path: r"Z:\Verfahrenslotsen\Datenerfassung_VL_Export.xlsx".into(),
+            data_dir: r"Z:\Verfahrenslotsen".into(),
             status_msg: "Bereit".into(),
         }
     }
@@ -809,7 +810,7 @@ mod tests {
                 user(2, "Lotse A", if mapped == "Lotse A" { &me } else { "lotse.a" }, Role::Lotse),
                 user(3, "Lotse B", "lotse.b", Role::Lotse),
             ];
-            st.excel_path = "/nonexistent_dir/vl.xlsx".into();
+            st.data_dir = "/nonexistent_dir/vl.xlsx".into();
             let d = format!("/tmp/vl_demo_{dir}");
             std::fs::create_dir_all(&d).unwrap();
             st.save_to_json(&format!("{d}/datenstand_vl.json")).unwrap();
