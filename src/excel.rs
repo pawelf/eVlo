@@ -2,8 +2,7 @@ use crate::model::{AppState, CaseRecord, CrmContactEntry};
 use rust_xlsxwriter::{Workbook, Worksheet, XlsxError};
 use std::fs;
 use std::path::Path;
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Exportiert ausschließlich einen einzelnen Fall und dessen CRM-Kontakte
 /// (ohne andere Fälle, Benutzerliste, Admin-Passwort-Hash oder verstecktes `_Sync`-Blatt).
@@ -28,6 +27,27 @@ pub fn write_case_export_workbook(
     save_workbook_atomic(&mut wb, target)
 }
 
+/// Gesamtexport zur Sicherung: alle übergebenen Fälle und Kontakte.
+pub fn write_all_export(
+    path_str: &str,
+    cases: &[CaseRecord],
+    contacts: &[CrmContactEntry],
+) -> Result<(), String> {
+    let target = Path::new(path_str);
+    ensure_parent_dir(target)?;
+    let mut wb = Workbook::new();
+    let s_data = wb.add_worksheet();
+    s_data.set_name("Falldaten").map_err(xlsx_err)?;
+    write_case_headers(s_data)?;
+    for (i, c) in cases.iter().enumerate() {
+        write_case_row(s_data, i as u32 + 1, c)?;
+    }
+    let s_crm = wb.add_worksheet();
+    s_crm.set_name("CRM_Kontakte").map_err(xlsx_err)?;
+    write_crm_sheet(s_crm, contacts)?;
+    save_workbook_atomic(&mut wb, target)
+}
+
 fn ensure_parent_dir(target: &Path) -> Result<(), String> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -37,23 +57,6 @@ fn ensure_parent_dir(target: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-pub fn write_vl_workbook_to_drive(path_str: &str, state: &AppState) -> Result<(), String> {
-    let target = Path::new(path_str);
-    ensure_parent_dir(target)?;
-
-    let mut last_err = String::new();
-    for attempt in 1..=3 {
-        match try_write(target, state) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last_err = format!("Versuch {attempt}/3 fehlgeschlagen: {e}");
-                thread::sleep(Duration::from_millis(250));
-            }
-        }
-    }
-    Err(last_err)
 }
 
 fn write_case_headers(sheet: &mut Worksheet) -> Result<(), String> {
@@ -79,6 +82,29 @@ fn write_case_headers(sheet: &mut Worksheet) -> Result<(), String> {
         "Beendigungsdatum",
         "Beendigung …",
         "Zuständig (Lotse)",
+        "Vorname Kind",
+        "Nachname Kind",
+        "Anschrift Familie",
+        "Telefon Familie",
+        "E-Mail Familie",
+        "Zuständiges Amt",
+        "Ansprechpartner Amt",
+        "Aktenzeichen Amt",
+        "Telefon Amt",
+        "E-Mail Amt",
+        "Dritte: Name/Stelle",
+        "Dritte: Rolle",
+        "Dritte: Telefon",
+        "Dritte: E-Mail",
+        "Phase zu Beginn",
+        "Körperlich",
+        "Geistig",
+        "Seelisch",
+        "Sinne",
+        "Med. Reha Rechtsmittel",
+        "Arbeit Rechtsmittel",
+        "Bildung Rechtsmittel",
+        "Soziale Teilhabe Rechtsmittel",
     ];
     for (col, h) in headers.iter().enumerate() {
         sheet.write_string(0, col as u16, *h).map_err(xlsx_err)?;
@@ -115,6 +141,34 @@ fn write_case_row(sheet: &mut Worksheet, r: u32, c: &CaseRecord) -> Result<(), S
     sheet.write_string(r, 18, &c.end_date).map_err(xlsx_err)?;
     sheet.write_string(r, 19, &c.end_reason).map_err(xlsx_err)?;
     sheet.write_string(r, 20, &c.owner).map_err(xlsx_err)?;
+    let more: [&str; 23] = [
+        &c.child_first_name,
+        &c.child_last_name,
+        &c.family_address,
+        &c.family_phone,
+        &c.family_email,
+        &c.responsible_office,
+        &c.office_contact_person,
+        &c.office_file_number,
+        &c.office_phone,
+        &c.office_email,
+        &c.third_party_name,
+        &c.third_party_role,
+        &c.third_party_phone,
+        &c.third_party_email,
+        &c.start_phase,
+        if c.imp_physical { "ja" } else { "nein" },
+        if c.imp_mental { "ja" } else { "nein" },
+        if c.imp_psych { "ja" } else { "nein" },
+        if c.imp_sensory { "ja" } else { "nein" },
+        c.med_reha.remedy.label(),
+        c.work_rehab.remedy.label(),
+        c.edu_rehab.remedy.label(),
+        c.social_rehab.remedy.label(),
+    ];
+    for (i, v) in more.iter().enumerate() {
+        sheet.write_string(r, 21 + i as u16, *v).map_err(xlsx_err)?;
+    }
     Ok(())
 }
 
@@ -136,87 +190,6 @@ fn write_crm_sheet(sheet: &mut Worksheet, contacts: &[CrmContactEntry]) -> Resul
     Ok(())
 }
 
-fn try_write(target: &Path, state: &AppState) -> Result<(), String> {
-    let mut wb = Workbook::new();
-
-    let s_data = wb.add_worksheet();
-    s_data.set_name("Daten").map_err(xlsx_err)?;
-    write_case_headers(s_data)?;
-    for (idx, c) in state.cases.iter().enumerate() {
-        write_case_row(s_data, (idx + 1) as u32, c)?;
-    }
-
-    let s_crm = wb.add_worksheet();
-    s_crm.set_name("CRM_Kontakte").map_err(xlsx_err)?;
-    write_crm_sheet(s_crm, &state.contacts)?;
-
-    let stats = state.compute_period_statistics();
-    let s_eval = wb.add_worksheet();
-    s_eval.set_name("Auswertung").map_err(xlsx_err)?;
-    s_eval.write_string(0, 0, "Berichtszeitraum von").map_err(xlsx_err)?;
-    s_eval.write_string(0, 1, &state.period_from).map_err(xlsx_err)?;
-    s_eval.write_string(1, 0, "Berichtszeitraum bis").map_err(xlsx_err)?;
-    s_eval.write_string(1, 1, &state.period_to).map_err(xlsx_err)?;
-
-    s_eval.write_string(3, 0, "Neufälle").map_err(xlsx_err)?;
-    s_eval.write_number(3, 1, stats.new_cases as f64).map_err(xlsx_err)?;
-    s_eval.write_string(4, 0, "beendete Fälle").map_err(xlsx_err)?;
-    s_eval.write_number(4, 1, stats.ended_cases as f64).map_err(xlsx_err)?;
-    s_eval.write_string(5, 0, "laufende/aktive Fälle").map_err(xlsx_err)?;
-    s_eval.write_number(5, 1, stats.active_cases as f64).map_err(xlsx_err)?;
-    s_eval.write_string(6, 0, "CRM-Kontakte im Zeitraum").map_err(xlsx_err)?;
-    s_eval.write_number(6, 1, stats.total_crm_contacts as f64).map_err(xlsx_err)?;
-    s_eval.write_string(7, 0, "CRM-Minuten im Zeitraum").map_err(xlsx_err)?;
-    s_eval.write_number(7, 1, stats.total_minutes as f64).map_err(xlsx_err)?;
-
-    let mut row: u32 = 9;
-    for (title, map) in [
-        ("Altersgruppen (aktive Fälle)", &stats.by_age_group_active),
-        ("Geschlecht (aktive Fälle)", &stats.by_gender_active),
-        ("Leistungsgruppen (aktive Fälle)", &stats.by_lg_count_active),
-    ] {
-        s_eval.write_string(row, 0, title).map_err(xlsx_err)?;
-        s_eval.write_string(row, 1, "Anzahl").map_err(xlsx_err)?;
-        row += 1;
-        for (k, v) in map {
-            s_eval.write_string(row, 0, k).map_err(xlsx_err)?;
-            s_eval.write_number(row, 1, *v as f64).map_err(xlsx_err)?;
-            row += 1;
-        }
-        row += 1;
-    }
-
-    // Verstecktes Blatt mit der vollständigen, maschinenlesbaren Datenbasis (JSON je Datensatz).
-    // Aus ihm lesen alle Lotsen-Anwendungen; die sichtbaren Blätter sind nur die Lese-Ansicht.
-    let s_sync = wb.add_worksheet();
-    s_sync.set_name(SYNC_SHEET).map_err(xlsx_err)?;
-    for (col, h) in ["typ", "schluessel", "json"].iter().enumerate() {
-        s_sync.write_string(0, col as u16, *h).map_err(xlsx_err)?;
-    }
-    let mut r: u32 = 1;
-    let mut put = |kind: &str, key: &str, json: String| -> Result<(), String> {
-        s_sync.write_string(r, 0, kind).map_err(xlsx_err)?;
-        s_sync.write_string(r, 1, key).map_err(xlsx_err)?;
-        s_sync.write_string(r, 2, &json).map_err(xlsx_err)?;
-        r += 1;
-        Ok(())
-    };
-    put("meta", "version", "1".to_string())?;
-    for c in &state.cases {
-        put("case", &c.file_number, to_json(c)?)?;
-    }
-    for k in &state.contacts {
-        put("contact", &k.id, to_json(k)?)?;
-    }
-    for u in &state.users {
-        put("user", &u.id.to_string(), to_json(u)?)?;
-    }
-    put("settings", "contact_types", to_json(&state.contact_types)?)?;
-    put("settings", "admin_hash", to_json(&state.admin_password_hash)?)?;
-    s_sync.set_hidden(true);
-
-    save_workbook_atomic(&mut wb, target)
-}
 
 fn save_workbook_atomic(wb: &mut Workbook, target: &Path) -> Result<(), String> {
     // Eindeutige temporäre Datei pro Prozess/Zeitstempel vermeidet Kollisionen im Intranet
@@ -244,9 +217,6 @@ fn save_workbook_atomic(wb: &mut Workbook, target: &Path) -> Result<(), String> 
 
 pub const SYNC_SHEET: &str = "_Sync";
 
-fn to_json<T: serde::Serialize>(v: &T) -> Result<String, String> {
-    serde_json::to_string(v).map_err(|e| format!("Serialisierung fehlgeschlagen: {e}"))
-}
 
 fn xlsx_err(e: XlsxError) -> String {
     format!("Excel-Fehler: {e}")
@@ -283,5 +253,24 @@ mod tests {
         let crm = wb.worksheet_range("CRM_Kontakte").unwrap();
         assert_eq!(crm.rows().count(), 2, "Kopf + genau 1 Kontakt");
         let _ = fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn export_enthaelt_amtsdaten() {
+        let mut c = AppState::default().cases[0].clone();
+        c.office_file_number = "JA-4711".into();
+        let p = std::env::temp_dir().join(format!("evlo_exp_{}.xlsx", std::process::id()));
+        write_all_export(&p.to_string_lossy(), &[c], &[]).unwrap();
+        use calamine::{open_workbook, Reader, Xlsx};
+        let mut wb: Xlsx<_> = open_workbook(&p).unwrap();
+        let r = wb.worksheet_range("Falldaten").unwrap();
+        let col = (0..r.width()).find(|&i| r.get((0, i)).unwrap().to_string() == "Aktenzeichen Amt").unwrap();
+        assert_eq!(r.get((1, col)).unwrap().to_string(), "JA-4711");
+        let _ = std::fs::remove_file(p);
     }
 }

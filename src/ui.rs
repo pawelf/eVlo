@@ -32,6 +32,9 @@ pub struct EvloApp {
     pub pending_delete: Option<u32>,
     pub reassign_to: u32,
     pub saved_excel_path: String,
+    pub settings_open: bool,
+    pub export_all: bool,
+    pub confirm_case_delete: Option<String>,
     /// Windows-Konto des angemeldeten Nutzers (aus dem Betriebssystem, nicht aus Umgebungsvariablen)
     pub windows_user: String,
     pub emergency_admin: bool,
@@ -42,6 +45,10 @@ pub struct EvloApp {
     pub selected_case_idx: usize,
     pub sort_newest_first: bool,
     pub new_file_number: String,
+    pub new_child_first_name: String,
+    pub new_child_last_name: String,
+    pub new_profile: [String; 5],
+    pub new_imp: [bool; 4],
     pub new_district: String,
     pub new_gender: Gender,
     pub new_age: u32,
@@ -96,17 +103,17 @@ impl Default for EvloApp {
 
         // Pfad zur gemeinsamen Excel: pro PC gemerkt, überschreibt den Standardpfad
         if let Some(p) = config::load_excel_path() {
-            st.excel_path = p;
+            st.data_dir = config::effective_excel_path(&p);
         } else {
-            st.excel_path = config::effective_excel_path(&st.excel_path);
+            st.data_dir = config::effective_excel_path(&st.data_dir);
         }
-        let saved_excel_path = st.excel_path.clone();
+        let saved_excel_path = st.data_dir.clone();
 
         // Excel ist die gemeinsame Datenbasis: beim Start gewinnt ihr Stand
         let engine = SyncEngine::start(&mut st);
         let prev_user_names: HashMap<u32, String> =
             st.users.iter().map(|u| (u.id, u.name.clone())).collect();
-        let initial_file_number = next_free_file_number(&st.cases, &current_date_iso());
+        let initial_file_number = next_free_file_number(&st.cases, &current_date_iso(), st.active_user_id);
 
         let default_type = st.contact_types.first().cloned().unwrap_or_default();
         Self {
@@ -116,6 +123,9 @@ impl Default for EvloApp {
             pending_delete: None,
             reassign_to: 0,
             saved_excel_path,
+            settings_open: false,
+            export_all: false,
+            confirm_case_delete: None,
             windows_user: whoami::username(),
             emergency_admin: false,
             emergency_password: String::new(),
@@ -125,6 +135,10 @@ impl Default for EvloApp {
             selected_case_idx: 0,
             sort_newest_first: true,
             new_file_number: initial_file_number,
+            new_child_first_name: String::new(),
+            new_child_last_name: String::new(),
+            new_profile: std::array::from_fn(|_| KA.to_string()),
+            new_imp: [false; 4],
             new_district: "Mitte".into(),
             new_gender: Gender::Maennlich,
             new_age: 10,
@@ -139,10 +153,7 @@ impl Default for EvloApp {
             crm_attachment: String::new(),
             crm_note: String::new(),
             contact_window_open: false,
-            export_dir: config::default_local_excel_path()
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| "C:\\Temp".to_string()),
+            export_dir: config::default_local_excel_path().to_string_lossy().to_string(),
 
             selected_contact_id: None,
             edit_crm_date: current_date_iso(),
@@ -204,13 +215,14 @@ fn multiline_note_input(ui: &mut Ui, id_salt: impl std::hash::Hash, width: f32, 
     });
 }
 
-fn next_free_file_number(cases: &[CaseRecord], first_date: &str) -> String {
+fn next_free_file_number(cases: &[CaseRecord], first_date: &str, lotse: u32) -> String {
     let year = first_date
         .split('-')
         .next()
         .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or("2026");
-    let prefix = format!("VL-{year}-");
+    // Lotsen sehen fremde Nummern nicht, daher ein eigener Nummernkreis je Person
+    let prefix = format!("VL-{year}-L{lotse}-");
     let used: HashSet<String> = cases.iter().map(|c| c.file_number.trim().to_string()).collect();
 
     let mut max_seq: u32 = 0;
@@ -260,19 +272,32 @@ fn unpack_attachment(raw: &str) -> (String, String) {
 
 #[cfg(target_os = "windows")]
 fn pick_file_windows(initial_dir: &str) -> Option<String> {
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = 'Datei / Schweigepflichtsentbindung auswaehlen'; $d.Filter = 'Alle Dateien (*.*)|*.*|PDF (*.pdf)|*.pdf|Dokumente (*.docx;*.doc)|*.docx;*.doc'; if (Test-Path '{0}') {{ $d.InitialDirectory = '{0}'; }} if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}",
-        initial_dir.replace("'", "''")
-    );
-    use std::os::windows::process::CommandExt; let mut cmd = std::process::Command::new("powershell"); cmd.args(["-NoProfile", "-STA", "-Command", &script]).creation_flags(0x0800_0000); let out = cmd.output().ok()?;
-    if out.status.success() {
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !v.is_empty() { return Some(v); }
-    }
-    None
+    rfd::FileDialog::new()
+        .set_title("Datei auswählen")
+        .set_directory(initial_dir)
+        .pick_file()
+        .map(|p| p.to_string_lossy().to_string())
+}
+#[cfg(target_os = "windows")]
+fn pick_folder() -> Option<String> {
+    rfd::FileDialog::new()
+        .pick_folder()
+        .map(|p| p.to_string_lossy().to_string())
 }
 #[cfg(not(target_os = "windows"))]
 fn pick_file_windows(_initial_dir: &str) -> Option<String> { None }
+#[cfg(target_os = "windows")]
+fn save_file_dialog(name: &str) -> Option<String> {
+    rfd::FileDialog::new()
+        .set_file_name(name)
+        .add_filter("Excel", &["xlsx"])
+        .save_file()
+        .map(|p| p.to_string_lossy().to_string())
+}
+#[cfg(not(target_os = "windows"))]
+fn save_file_dialog(_name: &str) -> Option<String> { None }
+#[cfg(not(target_os = "windows"))]
+fn pick_folder() -> Option<String> { None }
 #[cfg(target_os = "windows")]
 fn show_message_box(title: &str, text: &str, is_error: bool) {
     use std::ffi::OsStr;
@@ -303,7 +328,7 @@ fn show_message_box(title: &str, text: &str, is_error: bool) {
 #[cfg(not(target_os = "windows"))]
 fn show_message_box(_title: &str, _text: &str, _is_error: bool) {}
 
-fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
+pub(crate) fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
     let src = if trimmed.is_empty() { fallback.trim() } else { trimmed };
     let cleaned: String = src
@@ -324,42 +349,82 @@ fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     }
 }
 
-fn family_name_for_case(cases: &[CaseRecord], case_fnr: &str) -> String {
-    let child_ln = cases.iter().find(|c| c.file_number == case_fnr).map(|c| c.child_last_name.trim()).unwrap_or(""); if !child_ln.is_empty() { return sanitize_folder_name(child_ln, case_fnr); } let raw = cases
-        .iter()
-        .find(|c| c.file_number == case_fnr)
-        .map(|c| c.family_address.split(',').next().unwrap_or("").trim())
-        .unwrap_or("");
-    sanitize_folder_name(raw, case_fnr)
+const KA: &str = "keine Angabe";
+const CUSTODY: &[&str] = &[KA, "gemeinsame Sorge", "alleinige Sorge Mutter", "alleinige Sorge Vater", "Vormundschaft", "Pflegschaft für Teilbereiche", "volljährig", "Sonstiges"];
+const NATIONALITY: &[&str] = &[KA, "deutsch", "EU-Ausland", "Nicht-EU", "staatenlos", "ungeklärt"];
+const INSTITUTION: &[&str] = &[KA, "keine", "Kindertagesstätte", "Grundschule", "weiterführende Schule", "Förderschule", "Berufsschule / Ausbildung", "Werkstatt / Tagesförderung", "Sonstiges"];
+const CONTACTED_BY: &[&str] = &[KA, "junger Mensch selbst", "Eltern(-teil)", "Pflegeeltern", "Vormund / gesetzliche Vertretung", "Fachkraft", "Sonstige"];
+const ACCESS_VIA: &[&str] = &[KA, "Jugendamt", "Sozialamt", "Kita / Schule", "Arzt / Klinik / Therapie", "Beratungsstelle", "Internet / Flyer", "persönliche Empfehlung", "Sonstiges"];
+
+/// Auswahlfelder zur Person, beim Anlegen und in den Falldetails. Gibt `true` bei Änderung zurück.
+fn profile_fields(ui: &mut egui::Ui, id: &str, values: [&mut String; 5], imp: [&mut bool; 4]) -> bool {
+    let mut changed = false;
+    let lists = [
+        ("Sorgerecht", CUSTODY),
+        ("Staatsangehörigkeit", NATIONALITY),
+        ("Einrichtung", INSTITUTION),
+        ("Kontaktaufnahme durch", CONTACTED_BY),
+        ("Zugang über", ACCESS_VIA),
+    ];
+    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
+        for (value, (label, options)) in values.into_iter().zip(lists) {
+            ui.label(label);
+            egui::ComboBox::from_id_salt((id, label))
+                .width(190.0)
+                .selected_text(value.as_str())
+                .show_ui(ui, |ui| {
+                    for o in options {
+                        changed |= ui.selectable_value(value, o.to_string(), *o).changed();
+                    }
+                });
+            ui.end_row();
+        }
+    });
+    ui.label("Beeinträchtigungen (nichts angekreuzt = keine Angabe)");
+    ui.horizontal_wrapped(|ui| {
+        for (on, label) in imp.into_iter().zip(["körperlich", "geistig", "seelisch", "Sinnesbeeinträchtigung"]) {
+            changed |= ui.checkbox(on, label).changed();
+        }
+    });
+    changed
 }
 
-fn vl_family_dir(cases: &[CaseRecord], case_fnr: &str) -> std::path::PathBuf {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let base = exe_dir.join("Verfahrenslotsen");
-    let fam_folder = family_name_for_case(cases, case_fnr);
-    base.join(fam_folder)
+fn vl_case_dir(state: &AppState, case_fnr: &str) -> std::path::PathBuf {
+    let id = state
+        .cases
+        .iter()
+        .find(|c| c.file_number == case_fnr)
+        .and_then(|c| state.users.iter().find(|u| u.name == c.owner))
+        .map(|u| u.id)
+        .unwrap_or(state.active_user_id);
+    crate::sync::lotse_dir(&state.data_dir, id)
+        .join("anhaenge")
+        .join(sanitize_folder_name(case_fnr, "Fall"))
 }
 
 fn copy_attachment_to_case_folder(
     src_path: &str,
-    cases: &[CaseRecord],
+    state: &AppState,
     case_fnr: &str,
 ) -> String {
     let src = std::path::Path::new(src_path.trim());
     if !src.exists() || !src.is_file() {
         return src_path.trim().to_string();
     }
-    let dest_dir = vl_family_dir(cases, case_fnr);
+    let dest_dir = vl_case_dir(state, case_fnr);
     if std::fs::create_dir_all(&dest_dir).is_err() {
         return src_path.trim().to_string();
     }
     let Some(file_name) = src.file_name() else {
         return src_path.trim().to_string();
     };
-    let dest = dest_dir.join(file_name);
+    let mut dest = dest_dir.join(file_name);
+    // Vorhandene Dateien nie überschreiben
+    let mut n = 2;
+    while dest != src && dest.exists() {
+        dest = dest_dir.join(format!("{n}_{}", file_name.to_string_lossy()));
+        n += 1;
+    }
     if dest == src {
         return dest.to_string_lossy().to_string();
     }
@@ -551,6 +616,7 @@ impl eframe::App for EvloApp {
                 if self.state.active_user_id != *id {
                     self.state.active_user_id = *id;
                     self.admin_unlocked = false;
+                    self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, *id);
                 }
             }
             Identity::Denied if self.emergency_admin => {
@@ -621,10 +687,10 @@ impl eframe::App for EvloApp {
             .collect();
         // Funktionierenden Excel-Pfad für diesen PC merken
         if matches!(self.engine.status, SyncStatus::Synced(_))
-            && self.state.excel_path != self.saved_excel_path
-            && config::save_excel_path(&self.state.excel_path).is_ok()
+            && self.state.data_dir != self.saved_excel_path
+            && config::save_excel_path(&self.state.data_dir).is_ok()
         {
-            self.saved_excel_path = self.state.excel_path.clone();
+            self.saved_excel_path = self.state.data_dir.clone();
         }
         if let Some(n) = self.engine.notice.take() {
             self.state.status_msg = n;
@@ -646,6 +712,39 @@ impl eframe::App for EvloApp {
         self.top_bar(ctx, perms.can_manage_users, role, &actor_name, &identity);
         self.footer(ctx, is_admin, perms.can_edit_contacts);
 
+        if std::mem::take(&mut self.export_all) {
+            let name = format!("eVlo_Sicherung_{}.xlsx", current_date_iso());
+            if let Some(path) = save_file_dialog(&name) {
+                let cases: Vec<CaseRecord> = visible.iter().map(|&i| self.state.cases[i].clone()).collect();
+                let contacts: Vec<_> = self
+                    .state
+                    .contacts
+                    .iter()
+                    .filter(|k| cases.iter().any(|c| c.file_number == k.file_number))
+                    .cloned()
+                    .collect();
+                match crate::excel::write_all_export(&path, &cases, &contacts) {
+                    Ok(()) => show_message_box(
+                        "Export fertig",
+                        &format!("{} Fälle und {} Kontakte gespeichert:\n{path}", cases.len(), contacts.len()),
+                        false,
+                    ),
+                    Err(x) => show_message_box("Export fehlgeschlagen", &x, true),
+                }
+            }
+        }
+
+        if self.active_tab == ActiveTab::CasesAndCrm {
+            egui::SidePanel::left("case_list")
+                .default_width(360.0)
+                .width_range(280.0..=520.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        self.cases_view(ui, perms.can_edit_cases, perms.can_edit_contacts, &actor_name, is_admin, &visible, true)
+                    });
+                });
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme::BG_CANVAS))
             .show(ctx, |ui| {
@@ -663,6 +762,9 @@ impl eframe::App for EvloApp {
                                 ui.set_width(content_w);
                                 ui.spacing_mut().item_spacing = egui::vec2(10.0, SECTION_GAP);
                                 ui.add_space(MAIN_PADDING - SECTION_GAP);
+                                if self.active_tab == ActiveTab::CasesAndCrm && visible.is_empty() {
+                                    ui.label("Noch keine Fälle. Links „Neuen Fall anlegen“ öffnen.");
+                                }
                                 match self.active_tab {
                                     ActiveTab::CasesAndCrm => self.cases_view(
                                         ui,
@@ -671,6 +773,7 @@ impl eframe::App for EvloApp {
                                         &actor_name,
                                         is_admin,
                                         &visible,
+                                        false,
                                     ),
                                     ActiveTab::Statistics => {
                                         self.stats_view(ui, is_admin, &actor_name)
@@ -724,93 +827,69 @@ impl EvloApp {
         actor_name: &str,
         identity: &Identity,
     ) {
-        egui::TopBottomPanel::top("top_bar")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
-                    .inner_margin(Margin::symmetric(24.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                // Breiten aus dem vorigen Frame → "justify-content: space-between"
-                let id = egui::Id::new("topbar_widths");
-                let prev: [f32; 3] = ctx.data(|d| d.get_temp(id)).unwrap_or([0.0; 3]);
-                let avail = ui.available_width();
-                let sum: f32 = prev.iter().sum();
-                let stacked = sum + 24.0 > avail && sum > 0.0;
-                let gap = ((avail - sum) / 2.0).max(12.0);
-                let mut widths = prev;
-                let band = egui::vec2(0.0, 40.0);
+        let key = |k| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k));
+        if key(egui::Key::Num1) {
+            self.active_tab = ActiveTab::CasesAndCrm;
+        }
+        if key(egui::Key::Num2) {
+            self.active_tab = ActiveTab::Statistics;
+        }
+        if key(egui::Key::Num3) && can_manage {
+            self.active_tab = ActiveTab::Permissions;
+        }
+        if key(egui::Key::Comma) {
+            self.settings_open = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5)) {
+            self.engine.force_sync = true;
+        }
 
-                let draw_brand = |ui: &mut Ui| -> f32 {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(avail, band.y),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(6.0, 36.0),
-                                egui::Sense::hover(),
-                            );
-                            ui.painter()
-                                .rect_filled(rect, egui::Rounding::same(3.0), ACCENT_RED);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(bold("eVlo").size(22.0).color(TEXT_PRIMARY));
-                                ui.label(
-                                    RichText::new(
-                                        "Verfahrenslotsen · Fallsteuerung, CRM & Statistik (§ 10b SGB VIII)",
-                                    )
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                                );
-                            });
-                        },
-                    )
-                    .response
-                    .rect
-                    .width()
-                };
-
-                let draw_nav = |ui: &mut Ui, tab: &mut ActiveTab| -> f32 {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(avail, band.y),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            if w::nav_button(ui, "Fälle & CRM", *tab == ActiveTab::CasesAndCrm)
-                                .clicked()
-                            {
-                                *tab = ActiveTab::CasesAndCrm;
-                            }
-                            if w::nav_button(
-                                ui,
-                                "Statistik & Bericht",
-                                *tab == ActiveTab::Statistics,
-                            )
-                            .clicked()
-                            {
-                                *tab = ActiveTab::Statistics;
-                            }
-                            if can_manage
-                                && w::nav_button(
-                                    ui,
-                                    "Rechteverwaltung",
-                                    *tab == ActiveTab::Permissions,
-                                )
-                                .clicked()
-                            {
-                                *tab = ActiveTab::Permissions;
-                            }
-                        },
-                    )
-                    .response
-                    .rect
-                    .width()
-                };
-
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("Datei", |ui| {
+                    if ui.button("Jetzt abgleichen    F5").clicked() {
+                        self.engine.force_sync = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Alles nach Excel exportieren …").clicked() {
+                        self.export_all = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Einstellungen …    Strg+,").clicked() {
+                        self.settings_open = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Beenden    Alt+F4").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Ansicht", |ui| {
+                    for (tab, label, allowed) in [
+                        (ActiveTab::CasesAndCrm, "Fälle & CRM    Strg+1", true),
+                        (ActiveTab::Statistics, "Statistik & Bericht    Strg+2", true),
+                        (ActiveTab::Permissions, "Rechteverwaltung    Strg+3", can_manage),
+                    ] {
+                        if allowed && ui.radio_value(&mut self.active_tab, tab, label).clicked() {
+                            ui.close_menu();
+                        }
+                    }
+                });
+                ui.menu_button("Hilfe", |ui| {
+                    ui.label(format!("eVlo {}", env!("CARGO_PKG_VERSION")));
+                    ui.label("Verfahrenslotsen (§ 10b SGB VIII)");
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.active_tab, ActiveTab::CasesAndCrm, "Fälle & CRM");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Statistics, "Statistik & Bericht");
+                if can_manage {
+                    ui.selectable_value(&mut self.active_tab, ActiveTab::Permissions, "Rechteverwaltung");
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let avail = 440.0;
+                    let band = egui::vec2(0.0, 24.0);
                 let draw_user = |ui: &mut Ui, app: &mut EvloApp| -> f32 {
                     ui.allocate_ui_with_layout(
                         egui::vec2(avail, band.y),
@@ -861,122 +940,32 @@ impl EvloApp {
                     .width()
                 };
 
-                if stacked {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        widths[0] = draw_brand(ui);
-                        ui.add_space((ui.available_width() - prev[2]).max(12.0));
-                        widths[2] = draw_user(ui, self);
-                    });
-                    widths[1] = ui.horizontal(|ui| draw_nav(ui, &mut self.active_tab)).inner;
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        widths[0] = draw_brand(ui);
-                        ui.add_space(gap);
-                        widths[1] = draw_nav(ui, &mut self.active_tab);
-                        ui.add_space(gap);
-                        widths[2] = draw_user(ui, self);
-                    });
-                }
-
-                if widths
-                    .iter()
-                    .zip(prev.iter())
-                    .any(|(a, b)| (a - b).abs() > 0.5)
-                {
-                    ctx.data_mut(|d| d.insert_temp(id, widths));
-                    ctx.request_repaint();
-                }
+                    draw_user(ui, self);
+                });
             });
+        });
     }
 
     // ---------------------------------------------------------------------------------------
     // Fußzeile (<footer>): gemeinsame Excel + Abgleichstatus, lokale JSON-Sicherung
     // ---------------------------------------------------------------------------------------
     fn footer(&mut self, ctx: &egui::Context, is_admin: bool, can_edit_contacts: bool) {
-        egui::TopBottomPanel::bottom("bottom_bar")
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
-                    .inner_margin(Margin::symmetric(24.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                let wide = ui.available_width() >= 1460.0;
-                let mut save_json = false;
-                let mut ask_load_json = false;
-                let mut sync_now = false;
-                let mut use_local_default = false;
-
-                let json_path = &mut self.json_path;
-                let excel_path = &mut self.state.excel_path;
-
-                let mut excel_group = |ui: &mut Ui| {
-                    if is_admin {
-                        ui.label(bold("Gemeinsame Excel:").size(13.5));
-                        text_input(ui, "excel_path", excel_path, 240.0, "", false);
-                        if button(ui, "Einzel-PC Standard").clicked() {
-                            use_local_default = true;
-                        }
-                    } else {
-                        ui.label(bold("Datenabgleich:").size(13.5));
-                    }
-                    if primary_button(ui, "Jetzt abgleichen").clicked() {
-                        sync_now = true;
-                    }
-                };
-
-                let mut json_group = |ui: &mut Ui| {
-                    if is_admin {
-                        if button(ui, "JSON laden").clicked() {
-                            ask_load_json = true;
-                        }
-                        if button(ui, "JSON speichern").clicked() {
-                            save_json = true;
-                        }
-                        text_input(ui, "json_path", json_path, 170.0, "", false);
-                        ui.label(bold("Lokale Sicherung:").size(13.5));
-                    } else if can_edit_contacts
-                        && button(ui, "JSON speichern").clicked()
-                    {
-                        save_json = true;
-                    }
-                };
-
-                if wide {
-                    ui.horizontal(|ui| {
-                        excel_group(ui);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            json_group(ui);
-                        });
-                    });
-                } else {
-                    ui.horizontal_wrapped(|ui| excel_group(ui));
-                    if is_admin || can_edit_contacts {
-                        ui.horizontal_wrapped(|ui| {
-                            json_group(ui);
-                        });
-                    }
-                }
-
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+        egui::TopBottomPanel::bottom("bottom_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
                     let (color, text) = match &self.engine.status {
                         SyncStatus::Starting => {
-                            (TEXT_MUTED, "Verbindung zur Excel wird hergestellt…".to_string())
+                            (TEXT_MUTED, "Datenbank wird geöffnet…".to_string())
                         }
-                        SyncStatus::Synced(t) => (STATUS_GREEN, format!("Excel abgeglichen um {t}")),
+                        SyncStatus::Synced(t) => (STATUS_GREEN, format!("Gespeichert / abgeglichen um {t}")),
                         SyncStatus::Pending => {
-                            (STATUS_AMBER, "Änderungen werden in die Excel übertragen…".to_string())
+                            (STATUS_AMBER, "Änderungen werden gespeichert…".to_string())
                         }
                         SyncStatus::Offline(e) => (
-                            ACCENT_RED,
-                            format!("Excel nicht erreichbar: {e} – neuer Versuch alle 10 s"),
+                            theme::ERROR,
+                            format!("Datenordner nicht erreichbar: {e} – neuer Versuch alle 10 s"),
                         ),
                         SyncStatus::NoAccess(e) => (
-                            ACCENT_RED,
+                            theme::ERROR,
                             format!("{e} – Änderungen werden NICHT gespeichert. Bitte Teamleitung/IT wegen der Laufwerksberechtigung fragen"),
                         ),
                     };
@@ -990,13 +979,49 @@ impl EvloApp {
                             .size(12.5)
                             .color(TEXT_MUTED),
                     );
-                });
+            });
+        });
 
+        let mut open = self.settings_open;
+        let mut save_json = false;
+        let mut ask_load_json = false;
+        let mut sync_now = false;
+        let mut use_local_default = false;
+        egui::Window::new("Einstellungen")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                if is_admin {
+                    ui.label("Datenordner");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.state.data_dir).desired_width(340.0));
+                        if ui.button("Durchsuchen …").clicked() {
+                            if let Some(dir) = pick_folder() {
+                                self.state.data_dir = dir;
+                            }
+                        }
+                    });
+                    use_local_default = ui.button("Einzel-PC Standard").clicked();
+                    ui.separator();
+                    ui.label("JSON-Sicherung");
+                    ui.add(egui::TextEdit::singleline(&mut self.json_path).desired_width(340.0));
+                    ui.horizontal(|ui| {
+                        save_json = ui.button("JSON speichern").clicked();
+                        ask_load_json = ui.button("JSON laden …").clicked();
+                    });
+                } else if can_edit_contacts {
+                    save_json = ui.button("JSON speichern").clicked();
+                }
+                ui.separator();
+                sync_now = ui.button("Jetzt abgleichen").clicked();
+            });
+        self.settings_open = open;
                 if use_local_default {
                     let local_path = config::default_local_excel_path()
                         .to_string_lossy()
                         .to_string();
-                    self.state.excel_path = local_path.clone();
+                    self.state.data_dir = local_path.clone();
                     let _ = config::save_excel_path(&local_path);
                     self.saved_excel_path = local_path.clone();
                     self.engine.force_sync = true;
@@ -1014,7 +1039,6 @@ impl EvloApp {
                 if sync_now {
                     self.engine.force_sync = true;
                 }
-            });
 
         // Sicherheitsabfrage: JSON-Import überschreibt Daten in der gemeinsamen Excel
         if self.confirm_json_import {
@@ -1027,7 +1051,7 @@ impl EvloApp {
                 .show(ctx, |ui| {
                     ui.set_max_width(430.0);
                     ui.label(
-                        "Der Stand aus der JSON-Datei wird in die gemeinsame Excel übernommen. \
+                        "Der Stand aus der JSON-Datei wird in die Datenbank übernommen. \
                          Fälle mit gleichem Aktenzeichen sowie Benutzerliste und Admin-Passwort \
                          werden dort überschrieben – auch die Einträge der anderen Lotsen.",
                     );
@@ -1048,9 +1072,10 @@ impl EvloApp {
                 self.confirm_json_import = false;
                 match AppState::load_from_json(&self.json_path) {
                     Ok(mut loaded) => {
-                        loaded.excel_path = self.state.excel_path.clone();
+                        loaded.data_dir = self.state.data_dir.clone();
                         loaded.active_user_id = self.state.active_user_id;
                         loaded.ensure_contact_ids();
+                        self.engine.keep_missing_records();
                         self.state = loaded;
                         self.selected_case_idx = 0;
                         self.selected_contact_id = None;
@@ -1059,7 +1084,7 @@ impl EvloApp {
                             self.crm_type = first_type.clone();
                         }
                         self.state.status_msg =
-                            "JSON importiert – wird in die Excel übernommen.".into();
+                            "JSON importiert – wird gespeichert.".into();
                     }
                     Err(e) => self.state.status_msg = e,
                 }
@@ -1116,14 +1141,19 @@ impl EvloApp {
 
         egui::Window::new(format!("Dokumentation & Kontakte · Fall {case_fnr}"))
             .collapsible(true)
-            .resizable(true)
-            .default_size([900.0, 640.0])
+            .resizable([false, true])
+            .default_height(640.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
+                // Feste Breite: sonst wächst das Fenster Bild für Bild mit seinem Inhalt
+                let width = (ui.ctx().screen_rect().width() - 40.0).min(1100.0);
+                ui.set_width(width);
+                egui::ScrollArea::both()
                     .id_salt("doc_window_outer_scroll")
+                    .max_width(width)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                ui.set_width(width - 16.0);
                 let case_contacts: Vec<CrmContactEntry> = self
                     .state
                     .contacts
@@ -1175,7 +1205,7 @@ impl EvloApp {
 
                             let total_w = ui.available_width();
                             let col_gap = 16.0;
-                            let col_w = ((total_w - 2.0 * col_gap) / 3.0).max(210.0);
+                            let col_w = ((total_w - 2.0 * col_gap - 8.0) / 3.0).max(210.0);
 
                             ui.add_space(6.0);
                             ui.horizontal_top(|ui| {
@@ -1328,9 +1358,9 @@ impl EvloApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if button(ui, "Als Excel exportieren").clicked() {
                             if let Some(case) = self.state.cases.iter().find(|c| c.file_number == case_fnr) {
-                                let base_dir = vl_family_dir(&self.state.cases, &case_fnr);
+                                let base_dir = vl_case_dir(&self.state, &case_fnr);
                                 let _ = std::fs::create_dir_all(&base_dir);
-                                let fam_clean = family_name_for_case(&self.state.cases, &case_fnr);
+                                let fam_clean = sanitize_folder_name(&case_fnr, "Fall");
                                 let secs = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs())
@@ -1515,7 +1545,7 @@ impl EvloApp {
                 ui.add_space(6.0);
 
                 if let Some(ref cid) = self.selected_contact_id {
-                    if let Some(orig) = self.state.contacts.iter().find(|k| &k.id == cid) {
+                    if let Some(orig) = self.state.contacts.iter().find(|k| &k.id == cid).cloned() {
                         ui.label(
                             bold(format!("Kontakt bearbeiten · ID: {}", orig.id)).size(14.0),
                         );
@@ -1611,7 +1641,7 @@ impl EvloApp {
                                                     .filter(|x| !x.is_empty())
                                                     .unwrap_or_else(|| self.export_dir.clone());
                                                 if let Some(chosen) = pick_file_windows(&init_dir) {
-                                                    self.edit_crm_attachment = copy_attachment_to_case_folder(&chosen, &self.state.cases, &case_fnr);
+                                                    self.edit_crm_attachment = copy_attachment_to_case_folder(&chosen, &self.state, &case_fnr);
                                                 }
                                             }
                                         });
@@ -1787,7 +1817,7 @@ impl EvloApp {
                                                 .filter(|x| !x.is_empty())
                                                 .unwrap_or_else(|| self.export_dir.clone());
                                             if let Some(chosen) = pick_file_windows(&init_dir) {
-                                                self.crm_attachment = copy_attachment_to_case_folder(&chosen, &self.state.cases, &case_fnr);
+                                                self.crm_attachment = copy_attachment_to_case_folder(&chosen, &self.state, &case_fnr);
                                             }
                                         }
                                     });
@@ -2015,6 +2045,7 @@ impl EvloApp {
         actor_name: &str,
         is_admin: bool,
         visible: &[usize],
+        list_pane: bool,
     ) {
         let mut create_case = false;
         let mut picked_case_idx: Option<usize> = None;
@@ -2049,11 +2080,12 @@ impl EvloApp {
             }
         });
 
+        if list_pane {
         card(ui, |ui| {
             card_header(
                 ui,
                 "Fälle",
-                "Doppelklick auf einen Fall öffnet die CRM-Einträge (für Berechtigte)",
+                "Doppelklick öffnet Kontakte",
             );
 
             ui.horizontal(|ui| {
@@ -2078,139 +2110,46 @@ impl EvloApp {
                     if self.sort_newest_first != prev_sort {
                         ui.ctx().memory_mut(|m| m.data.insert_temp(sort_by_fnr_id, false));
                     }
-                    ui.label(
-                        RichText::new("Reihenfolge:")
-                            .size(12.5)
-                            .color(TEXT_MUTED),
-                    );
                 });
             });
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
                 .id_salt("home_cases_table_scroll")
-                .max_height(320.0)
+                .max_height(ui.available_height() * 0.6)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    TableBuilder::new(ui)
-                        .id_salt(format!("home_cases_tbl_{}", self.windows_user))
-                        .striped(true)
-                        .resizable(true)
-                        .cell_layout(Layout::left_to_right(Align::Center))
-                        .column(Column::initial(125.0).resizable(true))
-                        .column(Column::initial(175.0).resizable(true))
-                        .column(Column::initial(105.0).resizable(true))
-                        .column(Column::initial(145.0).resizable(true))
-                        .column(Column::initial(115.0).resizable(true))
-                        .column(Column::initial(75.0).resizable(true))
-                        .column(Column::initial(75.0).resizable(true))
-                        .column(Column::initial(155.0).resizable(true))
-                        .column(Column::remainder().at_least(110.0).resizable(true))
-                        .header(30.0, |mut header| {
-                            header.col(|ui| {
-                                let arrow = if sort_by_fnr {
-                                    if self.sort_newest_first { "▼" } else { "▲" }
-                                } else {
-                                    "⇅"
-                                };
-                                if ui.button(format!("Aktenzeichen {arrow}")).clicked() {
-                                    if sort_by_fnr {
-                                        self.sort_newest_first = !self.sort_newest_first;
-                                    } else {
-                                        ui.ctx().memory_mut(|m| m.data.insert_temp(sort_by_fnr_id, true));
-                                    }
-                                    ui.ctx().request_repaint();
-                                }
-                            });
-                            for h in [
-                                "Name",
-                                "Stadtteil",
-                                "Grundanliegen",
-                                "Erstkontakt",
-                                "Status",
-                                "Kontakte",
-                                "Lotse",
-                                "Aktion",
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(h);
-                                });
+                    for idx in ordered.iter().copied() {
+                        let c = &self.state.cases[idx];
+                        let status = if c.end_date.trim().is_empty() { "aktiv" } else { "beendet" };
+                        let text = format!(
+                            "{}  ·  {}\n{}  ·  {}  ·  {}",
+                            c.file_number,
+                            case_overview_name(c),
+                            format_date_de(&c.first_contact_date),
+                            status,
+                            c.owner
+                        );
+                        let resp = ui.add_sized(
+                            [ui.available_width(), 38.0],
+                            egui::SelectableLabel::new(self.selected_case_idx == idx, text),
+                        );
+                        if resp.clicked() {
+                            picked_case_idx = Some(idx);
+                        }
+                        if resp.double_clicked() {
+                            open_crm_case_idx = Some(idx);
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Kontakte öffnen").clicked() {
+                                open_crm_case_idx = Some(idx);
+                                ui.close_menu();
                             }
-                        })
-                        .body(|mut body| {
-                            for idx in ordered.iter().copied() {
-                                let c = &self.state.cases[idx];
-                                let fnr = c.file_number.clone();
-                                let name = case_overview_name(c);
-                                let district = c.district.clone();
-                                let concern = c.basic_request.label();
-                                let first_dt = c.first_contact_date.clone();
-                                let status = if c.end_date.trim().is_empty() {
-                                    "aktiv"
-                                } else {
-                                    "beendet"
-                                };
-                                let owner = c.owner.clone();
-                                let contact_cnt = self
-                                    .state
-                                    .contacts
-                                    .iter()
-                                    .filter(|k| k.file_number == fnr)
-                                    .count();
-                                let is_selected = self.selected_case_idx == idx;
-                                body.row(34.0, |mut row| {
-                                    let paint_row_bg = |ui: &mut Ui| {
-                                        if is_selected {
-                                            let rect = ui.max_rect().expand2(egui::vec2(8.0, 2.0));
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                4.0,
-                                                Color32::from_rgba_unmultiplied(198, 40, 40, 28),
-                                            );
-                                        }
-                                    };
-                                    let mut handle_row_resp = |resp: &egui::Response| {
-                                        if resp.clicked() {
-                                            picked_case_idx = Some(idx);
-                                        }
-                                        if resp.double_clicked() {
-                                            open_crm_case_idx = Some(idx);
-                                        }
-                                    };
-                                    row.col(|ui| {
-                                        paint_row_bg(ui);
-                                        let resp = ui.add(
-                                            egui::Label::new(RichText::new(&fnr).strong())
-                                                .sense(egui::Sense::click()),
-                                        );
-                                        handle_row_resp(&resp);
-                                    });
-                                    for text in [
-                                        name.as_str(),
-                                        district.as_str(),
-                                        concern,
-                                        first_dt.as_str(),
-                                        status,
-                                        &contact_cnt.to_string(),
-                                        owner.as_str(),
-                                    ] {
-                                        row.col(|ui| {
-                                            paint_row_bg(ui);
-                                            let resp = ui.add(
-                                                egui::Label::new(text)
-                                                    .sense(egui::Sense::click()),
-                                            );
-                                            handle_row_resp(&resp);
-                                        });
-                                    }
-                                    row.col(|ui| {
-                                        paint_row_bg(ui);
-                                        if is_admin && ui.small_button("Fall löschen").clicked() {
-                                            delete_case_fnr = Some(fnr.clone());
-                                        }
-                                    });
-                                });
+                            if is_admin && ui.button("Fall löschen").clicked() {
+                                self.confirm_case_delete = Some(c.file_number.clone());
+                                ui.close_menu();
                             }
                         });
+                    }
                 });
 
             if can_edit_cases {
@@ -2240,6 +2179,16 @@ impl EvloApp {
                                             pick_free_fnr = true;
                                         }
                                     });
+                                })
+                            }),
+                            cell(1, |ui, cw| {
+                                field(ui, cw, "Vorname *", |ui| {
+                                    text_input(ui, "new_first_name", &mut self.new_child_first_name, cw, "Pflichtfeld", false);
+                                })
+                            }),
+                            cell(1, |ui, cw| {
+                                field(ui, cw, "Nachname *", |ui| {
+                                    text_input(ui, "new_last_name", &mut self.new_child_last_name, cw, "Pflichtfeld", false);
                                 })
                             }),
                             cell(1, |ui, cw| {
@@ -2291,15 +2240,27 @@ impl EvloApp {
                         ];
                         grid(ui, 190.0, 12.0, 10.0, new_cells);
                         ui.add_space(6.0);
-                        if primary_button(ui, "+ Fall anlegen").clicked() {
-                            create_case = true;
+                        let [a, b, c, d, e] = &mut self.new_profile;
+                        let [f, g, h, i] = &mut self.new_imp;
+                        profile_fields(ui, "new_profile", [a, b, c, d, e], [f, g, h, i]);
+                        ui.add_space(6.0);
+                        let complete = !self.new_child_first_name.trim().is_empty()
+                            && !self.new_child_last_name.trim().is_empty();
+                        if !complete {
+                            ui.label("* Vorname und Nachname sind Pflicht.");
                         }
+                        ui.add_enabled_ui(complete, |ui| {
+                            if primary_button(ui, "+ Fall anlegen").clicked() {
+                                create_case = true;
+                            }
+                        });
                     });
             }
         });
+        }
 
         // Falldetails & Leistungsgruppen für den ausgewählten Fall
-        if !ordered.is_empty() && self.selected_case_idx < self.state.cases.len() {
+        if !list_pane && !ordered.is_empty() && self.selected_case_idx < self.state.cases.len() {
             let selected_fnr = self.state.cases[self.selected_case_idx].file_number.clone();
             let selected_contacts_count = self
                 .state
@@ -2338,6 +2299,19 @@ impl EvloApp {
                 }
 
                 render_full_case_view(ui, c, selected_contacts_count);
+
+                ui.add_space(8.0);
+                ui.add_enabled_ui(can_edit_selected, |ui| {
+                    ui.label(bold("Angaben zur Person bearbeiten").size(13.5));
+                    if profile_fields(
+                        ui,
+                        "edit_profile",
+                        [&mut c.custody_info, &mut c.nationality, &mut c.institution_visit, &mut c.contacted_by, &mut c.access_via],
+                        [&mut c.imp_physical, &mut c.imp_mental, &mut c.imp_psych, &mut c.imp_sensory],
+                    ) {
+                        self.engine.force_sync = true;
+                    }
+                });
 
                 ui.add_space(8.0);
                 ui.add_enabled_ui(can_edit_selected, |ui| {
@@ -2380,6 +2354,25 @@ impl EvloApp {
             }
         }
 
+        if list_pane {
+            if let Some(fnr) = self.confirm_case_delete.clone() {
+                egui::Window::new("Fall löschen")
+                    .collapsible(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ui.ctx(), |ui| {
+                        ui.label(format!("Fall {fnr} samt Kontakten endgültig löschen?"));
+                        ui.horizontal(|ui| {
+                            if ui.button("Löschen").clicked() {
+                                delete_case_fnr = Some(fnr.clone());
+                                self.confirm_case_delete = None;
+                            }
+                            if ui.button("Abbrechen").clicked() {
+                                self.confirm_case_delete = None;
+                            }
+                        });
+                    });
+            }
+        }
         if let Some(fnr) = delete_case_fnr {
             if is_admin {
                 if let Some(pos) = self.state.cases.iter().position(|c| c.file_number == fnr) {
@@ -2389,7 +2382,7 @@ impl EvloApp {
                     self.engine.force_sync = true;
                     self.selected_case_idx = 0;
                     self.selected_contact_id = None;
-                    self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date);
+                    self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
                     self.state.status_msg = format!("Fall {fnr} und zugehörige Kontakte gelöscht.");
                     ui.ctx().request_repaint();
                 }
@@ -2397,7 +2390,7 @@ impl EvloApp {
         }
 
         if pick_free_fnr {
-            self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date);
+            self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
         }
 
         if let Some(i) = picked_case_idx {
@@ -2442,7 +2435,7 @@ impl EvloApp {
             } else if fn_nr.is_empty() {
                 self.state.status_msg = "Bitte ein Aktenzeichen eingeben.".into();
             } else if self.state.cases.iter().any(|c| c.file_number == fn_nr) {
-                let suggestion = next_free_file_number(&self.state.cases, &self.new_first_date);
+                let suggestion = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
                 self.new_file_number = suggestion.clone();
                 self.state.status_msg = format!("Aktenzeichen {fn_nr} existiert bereits – neuer Vorschlag: {suggestion}.");
             } else {
@@ -2460,18 +2453,18 @@ impl EvloApp {
                     district: self.new_district.trim().into(),
                     gender: self.new_gender,
                     age_at_first_contact: Some(self.new_age),
-                    custody_info: "gemeinsames Sorgerecht".into(),
-                    nationality: "deutsch".into(),
-                    institution_visit: "Schule".into(),
+                    custody_info: self.new_profile[0].clone(),
+                    nationality: self.new_profile[1].clone(),
+                    institution_visit: self.new_profile[2].clone(),
                     first_contact_date: self.new_first_date.trim().into(),
-                    contacted_by: "Eltern(-teil)".into(),
-                    access_via: "Beratungsstelle".into(),
+                    contacted_by: self.new_profile[3].clone(),
+                    access_via: self.new_profile[4].clone(),
                     basic_request: self.new_basic_request,
                     first_contact_locked: true,
-                    imp_physical: false,
-                    imp_mental: false,
-                    imp_psych: false,
-                    imp_sensory: false,
+                    imp_physical: self.new_imp[0],
+                    imp_mental: self.new_imp[1],
+                    imp_psych: self.new_imp[2],
+                    imp_sensory: self.new_imp[3],
                     med_reha: LeistungsGruppeState::default(),
                     work_rehab: LeistungsGruppeState::default(),
                     edu_rehab: LeistungsGruppeState::default(),
@@ -2482,8 +2475,8 @@ impl EvloApp {
                     end_date: String::new(),
                     end_reason: String::new(),
                     owner: owner_val,
-                    child_first_name: String::new(),
-                    child_last_name: String::new(),
+                    child_first_name: self.new_child_first_name.trim().into(),
+                    child_last_name: self.new_child_last_name.trim().into(),
                     family_address: String::new(),
                     family_phone: String::new(),
                     family_email: String::new(),
@@ -2502,7 +2495,11 @@ impl EvloApp {
                 self.selected_case_idx = new_idx;
                 self.selected_contact_id = None;
                 self.engine.force_sync = true;
-                self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date);
+                self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
+                self.new_child_first_name.clear();
+                self.new_child_last_name.clear();
+                self.new_profile = std::array::from_fn(|_| KA.to_string());
+                self.new_imp = [false; 4];
                 self.state.status_msg = format!("Fall {fn_nr} angelegt.");
                 ui.ctx().request_repaint();
             }
@@ -2854,7 +2851,7 @@ impl EvloApp {
             ui.label(
                 RichText::new(
                     "Die Anmeldung erfolgt über das Windows-Konto. Alle sehen die Fallübersicht; Lotsen öffnen und bearbeiten \
-                     nur ihre eigenen Fälle, die Teamleitung alle. Ob auf die Excel geschrieben werden darf, bestimmen die Windows-Berechtigungen des Laufwerks.",
+                     nur ihre eigenen Fälle, die Teamleitung alle. Wer lesen und schreiben darf, bestimmen die Windows-Berechtigungen des Laufwerks.",
                 )
                 .size(12.5)
                 .color(TEXT_MUTED),
