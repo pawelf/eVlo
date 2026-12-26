@@ -1,4 +1,4 @@
-use crate::model::{AppState, CaseRecord, CrmContactEntry};
+use crate::model::{CaseRecord, CrmContactEntry};
 use rust_xlsxwriter::{Workbook, Worksheet, XlsxError};
 use std::fs;
 use std::path::Path;
@@ -215,9 +215,6 @@ fn save_workbook_atomic(wb: &mut Workbook, target: &Path) -> Result<(), String> 
     Ok(())
 }
 
-pub const SYNC_SHEET: &str = "_Sync";
-
-
 fn xlsx_err(e: XlsxError) -> String {
     format!("Excel-Fehler: {e}")
 }
@@ -225,8 +222,10 @@ fn xlsx_err(e: XlsxError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{new_contact_id, ContactMedium};
+    use crate::model::{new_contact_id, AppState, ContactMedium};
     use calamine::{open_workbook, Reader, Xlsx};
+
+    const SYNC_SHEET: &str = "_Sync";
 
     #[test]
     fn einzel_export_enthaelt_kein_sync_und_nur_einen_fall() {
@@ -259,6 +258,7 @@ mod tests {
 #[cfg(test)]
 mod export_tests {
     use super::*;
+    use crate::model::AppState;
 
     #[test]
     fn export_enthaelt_amtsdaten() {

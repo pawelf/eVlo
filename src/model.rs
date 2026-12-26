@@ -635,10 +635,6 @@ impl AppState {
         Ok(state)
     }
 
-    pub fn compute_period_statistics(&self) -> PeriodStatistics {
-        self.compute_period_statistics_for(None)
-    }
-
     /// `owner = Some(name)`: nur Fälle dieses Lotsen (und deren Kontakte)
     pub fn compute_period_statistics_for(&self, owner: Option<&str>) -> PeriodStatistics {
         let mut stats = PeriodStatistics::default();

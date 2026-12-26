@@ -3,7 +3,7 @@
 
 use crate::model::{LegalRemedy, LeistungsGruppeState, ProcessStage};
 use crate::theme::{
-    self, bold, card_frame, semibold, subtle_frame, ACCENT_RED, ACCENT_RED_HOVER, BORDER_LIGHT, BTN_NEUTRAL, BTN_NEUTRAL_HOVER, ROW_DIVIDER, TEXT_MUTED, TEXT_PRIMARY,
+    self, bold, card_frame, semibold, subtle_frame, ACCENT_RED, ACCENT_RED_HOVER, BORDER_LIGHT, BTN_NEUTRAL, ROW_DIVIDER, TEXT_MUTED, TEXT_PRIMARY,
 };
 use chrono::NaiveDate;
 use eframe::egui::{
@@ -263,26 +263,6 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
         (ACCENT_RED_HOVER, ACCENT_RED_HOVER),
         Color32::WHITE,
     )
-}
-
-pub fn nav_button(ui: &mut Ui, text: &str, active: bool) -> Response {
-    if active {
-        styled_button(
-            ui,
-            text,
-            (ACCENT_RED, ACCENT_RED),
-            (ACCENT_RED, ACCENT_RED),
-            Color32::WHITE,
-        )
-    } else {
-        styled_button(
-            ui,
-            text,
-            (BTN_NEUTRAL, BORDER_LIGHT),
-            (BTN_NEUTRAL_HOVER, ACCENT_RED),
-            TEXT_PRIMARY,
-        )
-    }
 }
 
 /// `normal` / `hover`: (Füllfarbe, Randfarbe)

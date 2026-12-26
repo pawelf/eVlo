@@ -1,0 +1,10 @@
+/target
+# lokale Daten und Sperrdateien nie einchecken (enthalten Personendaten)
+*.db
+*.db-wal
+*.db-shm
+*.xlsx
+*.xlsx.lock
+*.xlsx.tmp
+datenstand_vl.json
+Verfahrenslotsen/
