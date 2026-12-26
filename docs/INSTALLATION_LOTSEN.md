@@ -1,68 +1,86 @@
-# eVlo – Installations- und Startanweisung für Lotsen
+# eVlo – Installations- und Startanweisung für Lotsen & Teamleitung
 
-Diese Anleitung richtet sich an **Verfahrenslotsen**, die `eVlo.exe` herunterladen und sofort im Alltag einsetzen möchten – egal ob **gemeinsam im Team (Netzlaufwerk)** oder **allein auf einem PC (lokal)**.
+Diese Anleitung richtet sich an **Verfahrenslotsen** und die **Teamleitung**, die `eVlo.exe` herunterladen und im Alltag einsetzen möchten – egal ob **gemeinsam im Team (Netzlaufwerk)** oder **allein auf einem PC (lokal)**.
 
-Die App benötigt **keine Installation**, keine Datenbank und kein zusätzliches Programm.
+Die App benötigt **keine Installation** und **keinen Datenbankserver**. Alle Daten werden direkt als **SQLite-Datenbanken** in einem gemeinsamen **Datenordner** gespeichert; Excel dient ausschließlich als **Exportformat** für Auswertungen und Einzelfalldokumentationen.
 
 ---
 
 ## Überblick: Wie Teamleitung und Lotsen zusammenspielen
 
-```
-1. Teamleitung lädt eVlo.exe herunter & richtet die Excel-Datei ein (Netzordner oder lokal)
-2. Teamleitung trägt sich selbst + alle Lotsen (mit Windows-Kennung & Rechten) ein
-3. Lotsen laden dieselbe eVlo.exe herunter und speichern sie lokal auf ihrem PC
-4. App erkennt jeden Lotsen automatisch über das Windows-Konto und gleicht Daten ab
+```text
+1. Teamleitung lädt eVlo.exe herunter & richtet den Datenordner ein (Netzordner oder lokal)
+2. Teamleitung legt sich selbst + alle Lotsen (mit Windows-Kennung & Rechten) an
+3. IT/Teamleitung setzt (bei Netzbetrieb) die Windows-Ordnerrechte für stammdaten\ und lotse_<id>\
+4. Lotsen laden dieselbe eVlo.exe herunter und speichern sie lokal auf ihrem PC
+5. App erkennt jeden Lotsen automatisch über das Windows-Konto
 ```
 
 ---
 
 ## Teil 1 – Einmalige Einrichtung durch die Teamleitung
 
-*(Wird nur ein einziges Mal durchgeführt, bevor die Lotsen starten.)*
+*(Wird nur einmal durchgeführt, bevor die Lotsen starten.)*
 
 ### 1.1 `eVlo.exe` herunterladen und lokal ablegen
-1. `eVlo.exe` aus der bereitgestellten Quelle herunterladen (z. B. GitHub-Release oder interner Übergabeordner).
-   - *Optional:* Prüfen, ob die Datei digital signiert ist (Rechtsklick → **Eigenschaften** → **Digitale Signaturen**) oder die SHA-256-Prüfsumme aus `eVlo.exe.sha256` per PowerShell (`Get-FileHash .\eVlo.exe`) abgleichen.
+1. `eVlo.exe` aus dem GitHub-Release ([Releases](../../releases/latest)) oder dem internen Übergabeordner herunterladen.
+   - *Optional:* SHA-256-Prüfsumme aus `eVlo.exe.sha256` per PowerShell (`Get-FileHash .\eVlo.exe`) abgleichen.
 2. Die Datei **lokal** speichern, z. B. in `C:\Users\<IhrName>\AppData\Local\Verfahrenslotsen\eVlo.exe` (nicht direkt aus einem Netzlaufwerk starten).
 3. Bei Bedarf eine Desktop-Verknüpfung anlegen (Rechtsklick → **Senden an** → **Desktop**).
 
-### 1.2 Excel-Datenbank festlegen (Netzordner oder lokal)
-Beim ersten Start erscheint oben rechts **„Einrichtungsmodus“**. Unten in der Fußzeile unter **„Gemeinsame Excel:“** wird der Speicherort der Daten eingetragen:
+### 1.2 Datenordner festlegen (Netzordner oder lokal)
+Beim ersten Start erscheint oben rechts **„Einrichtungsmodus“**.
+Öffnen Sie **`Datei → Einstellungen …`** (oder **`Strg+,`**):
 
-- **Option A – Gemeinsamer Netzordner (Standard für Teams):**
-  1. Die IT/Teamleitung stellt einen Ordner bereit, in dem **alle Lotsen und die Teamleitung** die Berechtigung **„Ändern“** (Lesen, Schreiben, Anlegen, Löschen) haben – z. B.:
-     `\\server\freigabe\Verfahrenslotsen\Datenerfassung_VL_Export.xlsx`
+- **Option A – Gemeinsamer Netzordner (für Teams):**
+  1. Bei **„Datenordner“** auf **„Durchsuchen …“** klicken und den gewünschten Ordner auf dem Netzlaufwerk auswählen (z. B. `\\server\freigabe\Verfahrenslotsen`).
      *(Ein UNC-Pfad mit `\\server\...` ist zuverlässiger als ein Laufwerksbuchstabe wie `Z:\`.)*
-  2. Diesen Pfad unten in **„Gemeinsame Excel:“** eintragen und **„Jetzt abgleichen“** klicken.
-  3. Die App legt die Excel-Datei automatisch an. Danach leuchtet die Statuszeile **grün: „Excel abgeglichen um …“**.
+  2. Auf **„Jetzt abgleichen“** (oder **`F5`**) klicken.
+  3. Die Statuszeile unten wird **grün: „Gespeichert / abgeglichen um …“**.
 - **Option B – Lokaler Einzel-PC (nur für einen Arbeitsplatz):**
-  1. Unten auf **„Einzel-PC Standard“** klicken.
-  2. Die App verwendet automatisch:
-     `Dokumente\Verfahrenslotsen\Datenerfassung_VL_Export.xlsx`
-  3. Auf **„Jetzt abgleichen“** klicken, bis der Status **grün** wird.
+  1. Auf **„Einzel-PC Standard“** klicken.
+  2. Die App verwendet automatisch `Dokumente\Verfahrenslotsen`.
+  3. Auf **„Jetzt abgleichen“** klicken, bis der Status **grün** ist.
 
-> Der funktionierende Pfad wird automatisch pro PC unter `%APPDATA%\Verfahrenslotsen\config.json` gespeichert.
+> Der gewählte Pfad wird automatisch pro PC unter `%APPDATA%\Verfahrenslotsen\config.json` gespeichert.
 
-### 1.3 Admin-Passwort ändern & Benutzerrechte vergeben
-1. Oben den Reiter **„Rechteverwaltung“** öffnen.
+### 1.3 So ist der Datenordner aufgebaut (wichtig für Backup & Rechte)
+Die App legt im Datenordner automatisch folgende Struktur an:
+
+```text
+<Datenordner>\
+├── stammdaten\
+│   └── team.db              Personen & Einstellungen   (Teamleitung: Ändern | Lotsen: Lesen)
+├── lotse_<id>\
+│   ├── faelle.db            Fälle & Kontakte des Lotsen (Lotse <id> & Teamleitung: Ändern)
+│   └── anhaenge\<AZ>\       Dateianhänge & Einzelfall-Excel-Exporte
+```
+
+- **Windows-Ordnerrechte (durch IT im Netzbetrieb):**
+  - `stammdaten\`: Teamleitung **Ändern**, Lotsen **Lesen**
+  - `lotse_<id>\`: jeweiliger Lotse und Teamleitung **Ändern**
+  - Alle anderen Personen: **kein Zugriff** (enthält personenbezogene Daten)
+- **Datensicherung:** Den gesamten `<Datenordner>` in die regelmäßige Serversicherung aufnehmen.
+
+### 1.4 Admin-Passwort ändern & Benutzerrechte vergeben
+1. **`Ansicht → Rechteverwaltung`** öffnen (oder **`Strg+3`**).
 2. Mit dem Startpasswort **`admin123`** auf **„Entsperren“** klicken.
 3. **Sofort ein eigenes Passwort setzen:** unten bei **„Neues Admin-Passwort:“** eingeben → **„Passwort setzen“**.
-4. **Zuerst sich selbst eintragen** (in der Zeile *„Admin Leitung“*):
+4. **Zuerst sich selbst eintragen** (Zeile *„Admin Leitung“*):
    - **Anzeigename** ändern (z. B. `Teamleitung Muster`)
    - **Windows-Kennung** eintragen (Teil nach dem `\`, z. B. `m.muster` – Groß-/Kleinschreibung ist egal)
    - Rolle: **Teamleitung**
 5. **Lotsen anlegen / anpassen** (1 bis 8 Lotsen möglich):
    - Vorhandene Zeile *„Lotse A“* anpassen oder über **„+ Person anlegen“** weitere Personen hinzufügen.
    - Je Person eintragen: **Anzeigename**, **Windows-Kennung**, Rolle **Lotse**.
-   - Einzelrechte über die Häkchen festlegen:
+   - Einzelrechte festlegen:
      - **Fälle pflegen** – neue Fälle anlegen und Falldaten/Leistungsgruppen bearbeiten
      - **CRM-Kontakte** – Kontakte, Vermerke und Dokumente erfassen
      - **Rechte verwalten** – Zugriff auf die Rechteverwaltung (normalerweise nur Teamleitung)
-6. **Hinweis zu Windows-Kennungen:** Jeder Lotse findet seine Kennung über `Windows-Taste + R` → `cmd` → `whoami` (z. B. `DOMAENE\v.nachname` → einzutragen ist `v.nachname`). Alternativ zeigt `eVlo.exe` beim ersten Start eines noch nicht eingetragenen Lotsen die Kennung direkt im Bildschirm **„Kein Zugriff“** an.
-7. Kurz **„Jetzt abgleichen“** klicken (Status grün). Danach kann `eVlo.exe` an die Lotsen verteilt werden.
+6. **Windows-Kennung herausfinden:** `Windows-Taste + R` → `cmd` → `whoami` (z. B. `DOMAENE\v.nachname` → einzutragen ist `v.nachname`). Alternativ zeigt `eVlo.exe` beim ersten Start eines noch nicht eingetragenen Lotsen die Kennung direkt im Bildschirm **„Kein Zugriff“** an.
+7. Kurz **`F5` („Jetzt abgleichen“)** drücken, bis die Statuszeile **grün** ist.
 
-> **Wichtig:** Wenn Sie sich versehentlich aussperren, können Sie im Bildschirm **„Kein Zugriff“** über den **„Notzugang für die Teamleitung“** mit dem Admin-Passwort wieder hinein.
+> **Notzugang:** Falls Sie sich versehentlich aussperren, gelangen Sie im Bildschirm **„Kein Zugriff“** über **„Notzugang für die Teamleitung“** mit dem Admin-Passwort wieder hinein.
 
 ---
 
@@ -72,55 +90,53 @@ Beim ersten Start erscheint oben rechts **„Einrichtungsmodus“**. Unten in de
 1. Die von der Teamleitung bereitgestellte **`eVlo.exe`** herunterladen.
 2. In einen **lokalen Ordner** auf dem eigenen PC kopieren, z. B.:
    `C:\Users\<IhrName>\AppData\Local\Verfahrenslotsen\eVlo.exe`
-   *(Bitte **nicht** direkt aus dem Download-Ordner oder vom Netzlaufwerk starten.)*
+   *(Nicht direkt aus dem Download-Ordner oder vom Netzlaufwerk starten.)*
 3. *Optional:* Verknüpfung auf dem Desktop anlegen (Rechtsklick → **Senden an** → **Desktop**).
 
 ### Schritt 2: Erster Start & SmartScreen-Hinweis
 1. `eVlo.exe` per Doppelklick starten.
-2. Falls Windows SmartScreen bei einer neuen oder unsignierten Testversion warnt:
-   - **Weitere Informationen** → **Trotzdem ausführen** klicken.
-   - *(Hinweis: Offizielle Releases sind digital signiert; Vorabversionen sind ggf. unsigniert und nur zum Testen gedacht.)*
+2. Falls Windows SmartScreen bei einer unsignierten Version warnt: **Weitere Informationen** → **Trotzdem ausführen**.
 
-### Schritt 3: Anmeldung über das Windows-Konto
-Es gibt **kein eigenes Lotsen-Passwort** – die App erkennt Sie automatisch über Windows:
+### Schritt 3: Automatische Anmeldung über Windows
+Es gibt **kein eigenes Lotsen-Passwort**:
 
-- **Fall A – Ihre Windows-Kennung wurde bereits eingetragen:**
-  Die App öffnet direkt und zeigt oben rechts Ihren Namen mit Rolle **(Lotse)**. Sie können sofort arbeiten.
-- **Fall B – Es erscheint „Kein Zugriff“:**
-  Merken oder kopieren Sie die dort angezeigte Windows-Kennung und geben Sie diese an die Teamleitung weiter. Sobald die Teamleitung Ihre Kennung in der Rechteverwaltung eingetragen und abgeglichen hat, öffnet sich die App nach ca. **15 Sekunden automatisch** (ohne Neustart).
+- **Windows-Kennung bereits eingetragen:** Die App öffnet direkt mit Ihrem Namen und der Rolle **(Lotse)**.
+- **Es erscheint „Kein Zugriff“:** Die dort angezeigte Windows-Kennung an die Teamleitung geben. Sobald sie eingetragen und abgeglichen wurde, öffnet sich die App nach ca. **15 Sekunden automatisch**.
 
-### Schritt 4: Verbindung zur Excel-Datei prüfen
-Unten in der Statuszeile sehen Sie den aktuellen Zustand:
+### Schritt 4: Statuszeile prüfen
 
 | Farbe | Meldung | Bedeutung |
 |---|---|---|
-| **Grün** | `Excel abgeglichen um …` | Alles bereit – Änderungen werden automatisch gespeichert. |
-| **Gelb** | `Änderungen werden in die Excel übertragen…` | Kurze Zwischenphase (ca. 3 Sekunden nach einer Änderung). |
-| **Rot** | `Excel nicht erreichbar: …` | Netzlaufwerk/VPN prüfen oder Pfad von der Teamleitung eintragen lassen (App versucht es alle 10 s erneut). |
-| **Rot** | `Keine Schreibrechte für Ihr Windows-Konto …` | Ihnen fehlt das Recht **„Ändern“** auf dem Netzordner – bitte Teamleitung/IT kontaktieren. **Änderungen werden solange nicht gespeichert.** |
+| **Grau** | `Datenbank wird geöffnet…` | Kurzer Startvorgang beim Öffnen. |
+| **Grün** | `Gespeichert / abgeglichen um …` | Alles bereit – Änderungen werden automatisch gespeichert. |
+| **Gelb** | `Änderungen werden gespeichert…` | Kurze Zwischenphase (ca. 2–3 Sekunden nach einer Änderung). |
+| **Rot** | `Datenordner nicht erreichbar: …` | Netzlaufwerk/VPN prüfen oder Pfad von der Teamleitung setzen lassen (neuer Versuch alle 10 s). |
+| **Rot** | `… Änderungen werden NICHT gespeichert. Bitte Teamleitung/IT wegen der Laufwerksberechtigung fragen` | Es fehlen die Windows-Schreibrechte für Ihren Ordner `lotse_<id>\` – Teamleitung/IT kontaktieren. |
 
-> **Hinweis für Lotsen beim ersten Start:** Das Feld **„Gemeinsame Excel:“** ist nur für die Teamleitung sichtbar. Falls bei einem Lotsen noch ein falscher oder lokaler Standardpfad hinterlegt ist, trägt die Teamleitung den gemeinsamen Netzpfad einmalig auf diesem PC ein (oder verteilt die vorbereitete `%APPDATA%\Verfahrenslotsen\config.json`).
+> **Hinweis für den Rollout:** Das Feld **„Datenordner“** in den Einstellungen (`Strg+,`) ist nur für die Teamleitung sichtbar. Für Lotsen-PCs trägt die Teamleitung den Pfad einmalig auf dem PC ein oder verteilt die vorbereitete `%APPDATA%\Verfahrenslotsen\config.json`.
 
 ---
 
-## Teil 3 – Kurze Einführung für den Alltag
+## Teil 3 – Kurze Übersicht für den Alltag
 
+- **Navigation & Kürzel:**
+  - `F5`: Jetzt abgleichen
+  - `Strg+,`: Einstellungen (Datenordner / JSON-Sicherung / Abgleich)
+  - `Strg+1`: Fälle & CRM · `Strg+2`: Statistik & Bericht · `Strg+3`: Rechteverwaltung (nur mit Recht)
+  - `Alt+F4`: Beenden
 - **Fälle & Sichtbarkeit:**
   - Alle angemeldeten Personen sehen die **Fallübersicht**.
-  - **Lotsen** können nur ihre **eigenen Fälle** per Doppelklick öffnen und bearbeiten.
-  - Die **Teamleitung** kann **alle Fälle** öffnen, bearbeiten und bei Bedarf einen anderen **zuständigen Lotsen** zuweisen.
+  - **Lotsen** öffnen und bearbeiten nur ihre **eigenen Fälle** (Doppelklick).
+  - Die **Teamleitung** öffnet und bearbeitet **alle Fälle** und kann Fälle neu zuweisen.
 - **Neuen Fall anlegen:**
-  Im Reiter **„Fälle & CRM“** den Bereich **„Neuen Fall anlegen“** aufklappen → **„Frei“** schlägt das nächste freie Aktenzeichen vor → **„+ Fall anlegen“**.
-- **Kontakte & Dokumente:**
-  Doppelklick auf einen eigenen Fall öffnet das Fenster *„Dokumentation & Kontakte“*. Über **„Datei wählen“** können Dateien (z. B. Schweigepflichtsentbindungen) angehängt werden – sie werden in den lokalen Fallordner `Verfahrenslotsen\<Familienname>\` neben `eVlo.exe` kopiert.
-- **Einzel-Excel-Export:**
-  Im Fallfenster speichert **„Als Excel exportieren“** ausschließlich diesen einen Fall und dessen Kontakte in `Verfahrenslotsen\<Familienname>\` (ohne fremde Fälle, Benutzerliste oder `_Sync`-Blatt).
-- **Wichtig zur gemeinsamen Excel-Datei:**
-  - Die Excel-Datei **nicht direkt in Excel bearbeiten** – Änderungen werden beim nächsten Abgleich überschrieben.
-  - Zum **Lesen/Auswerten** darf sie geöffnet werden; schließen Sie sie danach wieder, damit die App weiter speichern kann.
-  - Das versteckte Blatt **`_Sync`** darf **niemals verändert oder gelöscht** werden.
+  Im Bereich **„Fälle & CRM“** auf **„Neuen Fall anlegen“** klicken → **„Frei“** schlägt das nächste freie Aktenzeichen vor → **„+ Fall anlegen“**.
+- **Kontakte & Dateianhänge:**
+  Doppelklick auf einen eigenen Fall öffnet *„Dokumentation & Kontakte“*. Über **„Datei wählen“** können Dateien (z. B. Schweigepflichtsentbindungen) angehängt werden – sie werden in `<Datenordner>\lotse_<id>\anhaenge\<Aktenzeichen>\` abgelegt.
+- **Excel-Export:**
+  - **Gesamtexport:** `Datei → Alles nach Excel exportieren …`
+  - **Einzelfall-Export:** Im Fallfenster auf **„Als Excel exportieren“** (enthält ausschließlich diesen Fall und dessen Kontakte – ohne fremde Fälle, Benutzerliste oder Passwort-Hash).
 - **Lokale Sicherung:**
-  Über **„JSON speichern“** in der Fußzeile können Berechtigte jederzeit eine zusätzliche lokale Kopie erstellen.
+  Über `Datei → Einstellungen …` → **„JSON speichern“** können Berechtigte jederzeit eine zusätzliche lokale Sicherungskopie anlegen.
 
 ---
 
@@ -129,10 +145,12 @@ Unten in der Statuszeile sehen Sie den aktuellen Zustand:
 | Problem | Lösung |
 |---|---|
 | `Kein Zugriff` | Angezeigte Windows-Kennung an die Teamleitung senden; nach Eintragung ~15 s warten. |
-| `Excel nicht erreichbar` | Netzlaufwerk/VPN prüfen, dann **„Jetzt abgleichen“** klicken. |
-| `Keine Schreibrechte` | IT/Teamleitung um Ordnerrecht **„Ändern“** bitten. |
-| `Excel wird gerade von einem anderen Nutzer gespeichert` | Kurz warten (ein anderer PC speichert). Hängende `.lock`-Dateien werden nach 60 s automatisch ignoriert. |
-| `Die Datei enthält kein Blatt „_Sync“` | Es wurde eine falsche/alte Excel-Datei gewählt. Teamleitung informieren (die App überschreibt fremde Dateien bewusst nicht). |
-| App zeigt falsche Datei / Einzel-PC statt Team-Ordner | Teamleitung korrigiert den Pfad in der Fußzeile (wird in `%APPDATA%\Verfahrenslotsen\config.json` gespeichert). |
+| `Datenordner nicht erreichbar` | Netzlaufwerk/VPN prüfen, danach `F5` drücken. |
+| `Änderungen werden NICHT gespeichert` | IT/Teamleitung prüfen lassen, ob das Windows-Konto **Ändern**-Rechte auf `lotse_<id>\` hat (Teamleitung zusätzlich auf `stammdaten\`). |
+| Falscher Datenordner auf einem Lotsen-PC | Teamleitung setzt den Pfad unter `Strg+,` (wird in `%APPDATA%\Verfahrenslotsen\config.json` gespeichert). |
 
-*(Ausführliche technische Hinweise für Teamleitung und IT finden sich in [INSTALLATION.md](INSTALLATION.md).)*
+---
+
+## Hinweis für Stadtverwaltungen
+
+Auch wenn die Software technisch funktioniert, wurde sie bisher **nicht in einem echten Netzwerk** getestet. Vor einem Produktiveinsatz müssen zwingend der **Datenschutzbeauftragte** und gegebenenfalls der **Personalrat** einbezogen werden.
