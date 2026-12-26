@@ -153,8 +153,8 @@ jobs:
             echo "eVlo $TAG"
             echo
             echo "- Status der Datei: $STATUS"
-            echo "- Installation und Einrichtung: siehe INSTALLATION.md"
+            echo "- Installation und Einrichtung: siehe INSTALLATION_LOTSEN.md"
             echo "- Prüfsumme (SHA-256): $(cut -d' ' -f1 release/eVlo.exe.sha256)"
           } > notes.md
-          gh release create "$TAG" release/eVlo.exe release/eVlo.exe.sha256 docs/INSTALLATION.md \
+          gh release create "$TAG" release/eVlo.exe release/eVlo.exe.sha256 docs/INSTALLATION_LOTSEN.md \
             --title "eVlo $TAG" --notes-file notes.md $FLAGS
