@@ -152,8 +152,8 @@ pub struct Permissions {
     pub can_manage_users: bool,
     pub can_edit_contacts: bool,
     pub can_edit_cases: bool,
-    /// Veraltet: Schreibrechte auf die Excel kommen jetzt aus der Windows-Anmeldung.
-    /// Das Feld bleibt nur für ältere JSON-/Excel-Stände erhalten.
+    /// Veraltet: Schreibrechte kommen jetzt aus der Windows-Anmeldung.
+    /// Das Feld bleibt nur für ältere JSON-Stände erhalten.
     #[serde(default = "default_true")]
     pub can_export_excel: bool,
 }
@@ -428,7 +428,7 @@ impl ContactMedium {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CrmContactEntry {
-    /// Eindeutige Kennung (für den Abgleich über die gemeinsame Excel)
+    /// Eindeutige Kennung (für den Schlüssel in der Datenbank)
     #[serde(default)]
     pub id: String,
     pub file_number: String,
@@ -573,7 +573,7 @@ impl Default for AppState {
 
 impl AppState {
     /// Ältere JSON-Stände kennen keine Kontakt-IDs: stabile ID aus dem Inhalt vergeben,
-    /// damit derselbe Altbestand auf mehreren Rechnern nicht doppelt in der Excel landet.
+    /// damit derselbe Altbestand auf mehreren Rechnern nicht doppelt in der Datenbank landet.
     pub fn ensure_contact_ids(&mut self) {
         for k in self.contacts.iter_mut() {
             if k.id.is_empty() {
