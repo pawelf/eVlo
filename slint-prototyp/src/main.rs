@@ -203,7 +203,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Aufruf: evlo-slint [Datenordner]; sonst der in eVlo gespeicherte Ordner
     let dir = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| config::effective_excel_path(&config::load_excel_path().unwrap_or_default()));
+        .unwrap_or_else(|| config::effective_data_dir(&config::load_data_dir().unwrap_or_default()));
     let window = Hauptfenster::new()?;
     let data = Rc::new(std::cell::RefCell::new(load(&window, &dir)));
     let (weak, d) = (window.as_weak(), data.clone());
