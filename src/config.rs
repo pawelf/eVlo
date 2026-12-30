@@ -1,4 +1,4 @@
-//! Lokale Einstellungen pro PC (z. B. Pfad zur gemeinsamen Excel).
+//! Lokale Einstellungen pro PC (z. B. Datenordner).
 //! Gespeichert unter %APPDATA%\Verfahrenslotsen\config.json (Windows) bzw. ~/.config/verfahrenslotsen/.
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize, Default)]
 struct LocalConfig {
     #[serde(default)]
-    excel_path: String,
+    #[serde(alias = "excel_path")]
+    data_dir: String,
 }
 
 fn base_dir() -> Option<PathBuf> {
@@ -23,7 +24,7 @@ fn base_dir() -> Option<PathBuf> {
 }
 
 /// Lokaler Standardordner für den Einzel-PC-Betrieb.
-pub fn default_local_excel_path() -> PathBuf {
+pub fn default_data_dir() -> PathBuf {
     let home = std::env::var("USERPROFILE")
         .map(|p| PathBuf::from(p).join("Documents"))
         .or_else(|_| std::env::var("HOME").map(PathBuf::from))
@@ -34,10 +35,10 @@ pub fn default_local_excel_path() -> PathBuf {
 }
 
 /// Konfigurierter Ordner; ein alter Pfad zur .xlsx wird auf deren Ordner umgesetzt.
-pub fn effective_excel_path(configured: &str) -> String {
+pub fn effective_data_dir(configured: &str) -> String {
     let t = configured.trim();
     if t.is_empty() {
-        return default_local_excel_path().to_string_lossy().to_string();
+        return default_data_dir().to_string_lossy().to_string();
     }
     match t.to_lowercase().ends_with(".xlsx") {
         true => t[..t.rfind(['\\', '/']).unwrap_or(0)].to_string(),
@@ -48,7 +49,7 @@ pub fn effective_excel_path(configured: &str) -> String {
 fn load_from(dir: &Path) -> Option<String> {
     let text = fs::read_to_string(dir.join("config.json")).ok()?;
     let cfg: LocalConfig = serde_json::from_str(&text).ok()?;
-    let p = cfg.excel_path.trim().to_string();
+    let p = cfg.data_dir.trim().to_string();
     if p.is_empty() {
         None
     } else {
@@ -56,21 +57,21 @@ fn load_from(dir: &Path) -> Option<String> {
     }
 }
 
-fn save_to(dir: &Path, excel_path: &str) -> Result<(), String> {
+fn save_to(dir: &Path, data_dir: &str) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("Einstellungsordner nicht anlegbar: {e}"))?;
     let cfg = LocalConfig {
-        excel_path: excel_path.trim().to_string(),
+        data_dir: data_dir.trim().to_string(),
     };
     let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     fs::write(dir.join("config.json"), text)
         .map_err(|e| format!("Einstellungen nicht speicherbar: {e}"))
 }
 
-pub fn load_excel_path() -> Option<String> {
+pub fn load_data_dir() -> Option<String> {
     load_from(&base_dir()?)
 }
 
-pub fn save_excel_path(path: &str) -> Result<(), String> {
+pub fn save_data_dir(path: &str) -> Result<(), String> {
     save_to(&base_dir().ok_or("Kein Einstellungsordner gefunden")?, path)
 }
 
@@ -90,7 +91,7 @@ mod tests {
 
     #[test]
     fn fallback_liefert_pfad() {
-        let eff = effective_excel_path("   ");
+        let eff = effective_data_dir("   ");
         assert!(eff.ends_with("Verfahrenslotsen"));
     }
 }

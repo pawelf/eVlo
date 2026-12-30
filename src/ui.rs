@@ -18,6 +18,8 @@ use egui_extras::{Column, TableBuilder};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use crate::dialogs::{pick_file, pick_folder, save_file_dialog, show_message_box};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
     CasesAndCrm,
@@ -31,7 +33,7 @@ pub struct EvloApp {
     pub prev_user_names: HashMap<u32, String>,
     pub pending_delete: Option<u32>,
     pub reassign_to: u32,
-    pub saved_excel_path: String,
+    pub saved_data_dir: String,
     pub settings_open: bool,
     pub export_all: bool,
     pub confirm_case_delete: Option<String>,
@@ -96,20 +98,20 @@ impl Default for EvloApp {
         };
 
         if started_from_defaults {
-            // Die eingebauten Beispieldaten gehören nicht in die gemeinsame Excel
+            // Die eingebauten Beispieldaten gehören nicht in den gemeinsamen Datenbestand
             st.cases.clear();
             st.contacts.clear();
         }
 
-        // Pfad zur gemeinsamen Excel: pro PC gemerkt, überschreibt den Standardpfad
-        if let Some(p) = config::load_excel_path() {
-            st.data_dir = config::effective_excel_path(&p);
+        // Datenordner: pro PC gemerkt, überschreibt den Standardpfad
+        if let Some(p) = config::load_data_dir() {
+            st.data_dir = config::effective_data_dir(&p);
         } else {
-            st.data_dir = config::effective_excel_path(&st.data_dir);
+            st.data_dir = config::effective_data_dir(&st.data_dir);
         }
-        let saved_excel_path = st.data_dir.clone();
+        let saved_data_dir = st.data_dir.clone();
 
-        // Excel ist die gemeinsame Datenbasis: beim Start gewinnt ihr Stand
+        // Die SQLite-Datenbanken sind die gemeinsame Basis: beim Start gewinnt ihr Stand
         let engine = SyncEngine::start(&mut st);
         let prev_user_names: HashMap<u32, String> =
             st.users.iter().map(|u| (u.id, u.name.clone())).collect();
@@ -122,7 +124,7 @@ impl Default for EvloApp {
             prev_user_names,
             pending_delete: None,
             reassign_to: 0,
-            saved_excel_path,
+            saved_data_dir,
             settings_open: false,
             export_all: false,
             confirm_case_delete: None,
@@ -153,7 +155,7 @@ impl Default for EvloApp {
             crm_attachment: String::new(),
             crm_note: String::new(),
             contact_window_open: false,
-            export_dir: config::default_local_excel_path().to_string_lossy().to_string(),
+            export_dir: config::default_data_dir().to_string_lossy().to_string(),
 
             selected_contact_id: None,
             edit_crm_date: current_date_iso(),
@@ -270,63 +272,54 @@ fn unpack_attachment(raw: &str) -> (String, String) {
 }
 
 
-#[cfg(target_os = "windows")]
-fn pick_file_windows(initial_dir: &str) -> Option<String> {
-    rfd::FileDialog::new()
-        .set_title("Datei auswählen")
-        .set_directory(initial_dir)
-        .pick_file()
-        .map(|p| p.to_string_lossy().to_string())
+fn labeled_input(ui: &mut Ui, width: f32, label: &str, id: &str, value: &mut String, hint: &str) {
+    field(ui, width, label, |ui| {
+        let _ = text_input(ui, id, value, width, hint, false);
+    });
+    ui.add_space(6.0);
 }
-#[cfg(target_os = "windows")]
-fn pick_folder() -> Option<String> {
-    rfd::FileDialog::new()
-        .pick_folder()
-        .map(|p| p.to_string_lossy().to_string())
+
+/// Eine der drei Spalten im Kontaktfenster.
+fn group_card(ui: &mut Ui, width: f32, title: &str, color: egui::Color32, add: impl FnOnce(&mut Ui, f32)) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        egui::Frame::none()
+            .fill(BG_CARD)
+            .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(Margin::same(14.0))
+            .show(ui, |ui| {
+                ui.label(bold(title).size(13.0).color(color));
+                ui.add_space(4.0);
+                add(ui, (width - 28.0).max(160.0));
+            });
+    });
 }
-#[cfg(not(target_os = "windows"))]
-fn pick_file_windows(_initial_dir: &str) -> Option<String> { None }
-#[cfg(target_os = "windows")]
-fn save_file_dialog(name: &str) -> Option<String> {
-    rfd::FileDialog::new()
-        .set_file_name(name)
-        .add_filter("Excel", &["xlsx"])
-        .save_file()
-        .map(|p| p.to_string_lossy().to_string())
+
+const DOC_CATEGORIES: &[&str] = &[
+    "Schweigepflichtsentbindung",
+    "Vollmacht / Einwilligung",
+    "Bescheid / Antrag",
+    "Gesprächsprotokoll",
+    "Sonstiges Dokument",
+];
+
+fn doc_category_select(ui: &mut Ui, id: &str, width: f32, value: &mut String) {
+    let options: Vec<String> = DOC_CATEGORIES.iter().map(|s| (*s).to_string()).collect();
+    select(ui, id, width, value, &options, |d| d.clone());
 }
-#[cfg(not(target_os = "windows"))]
-fn save_file_dialog(_name: &str) -> Option<String> { None }
-#[cfg(not(target_os = "windows"))]
-fn pick_folder() -> Option<String> { None }
-#[cfg(target_os = "windows")]
-fn show_message_box(title: &str, text: &str, is_error: bool) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
 
-    #[link(name = "user32")]
-    extern "system" {
-        fn MessageBoxW(
-            hwnd: *mut core::ffi::c_void,
-            text: *const u16,
-            caption: *const u16,
-            utype: u32,
-        ) -> i32;
-    }
-
-    fn to_wide(val: &str) -> Vec<u16> {
-        OsStr::new(val).encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    let w_text = to_wide(text);
-    let w_title = to_wide(title);
-    let flags: u32 = if is_error { 0x0000_0010 } else { 0x0000_0040 };
-    unsafe {
-        MessageBoxW(std::ptr::null_mut(), w_text.as_ptr(), w_title.as_ptr(), flags);
+/// Datei wählen und in den Fallordner kopieren.
+fn attach_file(attachment: &mut String, fallback_dir: &str, state: &AppState, case_fnr: &str) {
+    let start = Path::new(attachment.as_str())
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| fallback_dir.to_string());
+    if let Some(chosen) = pick_file(&start) {
+        *attachment = copy_attachment_to_case_folder(&chosen, state, case_fnr);
     }
 }
-
-#[cfg(not(target_os = "windows"))]
-fn show_message_box(_title: &str, _text: &str, _is_error: bool) {}
 
 pub(crate) fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
@@ -654,7 +647,7 @@ impl eframe::App for EvloApp {
             self.active_tab = ActiveTab::CasesAndCrm;
         }
 
-        // Abgleich mit der gemeinsamen Excel (höchstens 1× pro Sekunde aktiv)
+        // Abgleich mit den Datenbanken (höchstens 1× pro Sekunde aktiv)
         let selected_key = self
             .state
             .cases
@@ -685,12 +678,12 @@ impl eframe::App for EvloApp {
             .iter()
             .map(|u| (u.id, u.name.clone()))
             .collect();
-        // Funktionierenden Excel-Pfad für diesen PC merken
+        // Funktionierenden Datenordner für diesen PC merken
         if matches!(self.engine.status, SyncStatus::Synced(_))
-            && self.state.data_dir != self.saved_excel_path
-            && config::save_excel_path(&self.state.data_dir).is_ok()
+            && self.state.data_dir != self.saved_data_dir
+            && config::save_data_dir(&self.state.data_dir).is_ok()
         {
-            self.saved_excel_path = self.state.data_dir.clone();
+            self.saved_data_dir = self.state.data_dir.clone();
         }
         if let Some(n) = self.engine.notice.take() {
             self.state.status_msg = n;
@@ -947,7 +940,7 @@ impl EvloApp {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Fußzeile (<footer>): gemeinsame Excel + Abgleichstatus, lokale JSON-Sicherung
+    // Fußzeile (<footer>): Statusleiste und Einstellungen
     // ---------------------------------------------------------------------------------------
     fn footer(&mut self, ctx: &egui::Context, is_admin: bool, can_edit_contacts: bool) {
         egui::TopBottomPanel::bottom("bottom_bar").show(ctx, |ui| {
@@ -1018,12 +1011,12 @@ impl EvloApp {
             });
         self.settings_open = open;
                 if use_local_default {
-                    let local_path = config::default_local_excel_path()
+                    let local_path = config::default_data_dir()
                         .to_string_lossy()
                         .to_string();
                     self.state.data_dir = local_path.clone();
-                    let _ = config::save_excel_path(&local_path);
-                    self.saved_excel_path = local_path.clone();
+                    let _ = config::save_data_dir(&local_path);
+                    self.saved_data_dir = local_path.clone();
                     self.engine.force_sync = true;
                     self.state.status_msg = format!("Einzel-PC-Standardpfad gesetzt: {local_path}");
                 }
@@ -1040,7 +1033,7 @@ impl EvloApp {
                     self.engine.force_sync = true;
                 }
 
-        // Sicherheitsabfrage: JSON-Import überschreibt Daten in der gemeinsamen Excel
+        // Sicherheitsabfrage: JSON-Import überschreibt den gemeinsamen Datenbestand
         if self.confirm_json_import {
             let mut do_import = false;
             let mut cancel = false;
@@ -1129,13 +1122,6 @@ impl EvloApp {
         let mut delete_id: Option<String> = None;
         let mut open_doc_raw: Option<String> = None;
 
-        const DOC_CATEGORIES: &[&str] = &[
-            "Schweigepflichtsentbindung",
-            "Vollmacht / Einwilligung",
-            "Bescheid / Antrag",
-            "Gesprächsprotokoll",
-            "Sonstiges Dokument",
-        ];
 
         let editing_existing = self.selected_contact_id.is_some();
 
@@ -1212,107 +1198,37 @@ impl EvloApp {
                                 ui.spacing_mut().item_spacing.x = col_gap;
 
                                 // Gruppe 1 (links): Familie
-                                ui.vertical(|ui| {
-                                    ui.set_width(col_w);
-                                    egui::Frame::none()
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
-                                        .rounding(egui::Rounding::same(8.0))
-                                        .inner_margin(Margin::same(14.0))
-                                        .show(ui, |ui| {
-                                        let iw = (col_w - 28.0).max(160.0);
-                                        ui.label(bold("Familie").size(13.0).color(ACCENT_RED));
-                                        ui.add_space(4.0);
-                                        field(ui, iw, "Vorname Indexkind", |ui| {
-                                            let _ = text_input(ui, "child_fn", &mut c.child_first_name, iw, "Vorname", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Nachname Indexkind", |ui| {
-                                            let _ = text_input(ui, "child_ln", &mut c.child_last_name, iw, "Nachname / Familienname", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Adresse der Familie", |ui| {
-                                            let _ = text_input(ui, "fam_addr", &mut c.family_address, iw, "Straße, Hausnr., PLZ Ort", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Telefon Familie", |ui| {
-                                            let _ = text_input(ui, "fam_phone", &mut c.family_phone, iw, "Telefonnummer", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "E-Mail Familie", |ui| {
-                                            let _ = text_input(ui, "fam_email", &mut c.family_email, iw, "name@beispiel.de", false);
-                                        });
-                                        ui.add_space(6.0);
+                                group_card(ui, col_w, "Familie", ACCENT_RED, |ui, iw| {
+                                        labeled_input(ui, iw, "Vorname Indexkind", "child_fn", &mut c.child_first_name, "Vorname");
+                                        labeled_input(ui, iw, "Nachname Indexkind", "child_ln", &mut c.child_last_name, "Nachname / Familienname");
+                                        labeled_input(ui, iw, "Adresse der Familie", "fam_addr", &mut c.family_address, "Straße, Hausnr., PLZ Ort");
+                                        labeled_input(ui, iw, "Telefon Familie", "fam_phone", &mut c.family_phone, "Telefonnummer");
+                                        labeled_input(ui, iw, "E-Mail Familie", "fam_email", &mut c.family_email, "name@beispiel.de");
                                         field(ui, iw, "Phase zu Beginn", |ui| {
                                             select(ui, "start_phase", iw, &mut c.start_phase, &phases, |p| p.clone());
                                         });
-                                    });
                                 });
 
                                 // Gruppe 2 (Mitte): Ämter
-                                ui.vertical(|ui| {
-                                    ui.set_width(col_w);
-                                    egui::Frame::none()
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
-                                        .rounding(egui::Rounding::same(8.0))
-                                        .inner_margin(Margin::same(14.0))
-                                        .show(ui, |ui| {
-                                        let iw = (col_w - 28.0).max(160.0);
-                                        ui.label(bold("Ämter").size(13.0).color(STATUS_BLUE));
-                                        ui.add_space(4.0);
+                                group_card(ui, col_w, "Ämter", STATUS_BLUE, |ui, iw| {
                                         field(ui, iw, "Zuständiges Amt", |ui| {
                                             select(ui, "resp_office", iw, &mut c.responsible_office, &offices, |o| {
                                                 if o.is_empty() { "– bitte wählen –".to_string() } else { o.clone() }
                                             });
                                         });
                                         ui.add_space(6.0);
-                                        field(ui, iw, "Ansprechpartner im Amt", |ui| {
-                                            let _ = text_input(ui, "off_person", &mut c.office_contact_person, iw, "Name Ansprechpartner", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Aktenzeichen Amt", |ui| {
-                                            let _ = text_input(ui, "off_fnr", &mut c.office_file_number, iw, "z. B. AZ-123/26", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Telefon Amt", |ui| {
-                                            let _ = text_input(ui, "off_phone", &mut c.office_phone, iw, "Durchwahl / Tel.", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "E-Mail Amt", |ui| {
-                                            let _ = text_input(ui, "off_email", &mut c.office_email, iw, "amt@stadt.de", false);
-                                        });
-                                    });
+                                        labeled_input(ui, iw, "Ansprechpartner im Amt", "off_person", &mut c.office_contact_person, "Name Ansprechpartner");
+                                        labeled_input(ui, iw, "Aktenzeichen Amt", "off_fnr", &mut c.office_file_number, "z. B. AZ-123/26");
+                                        labeled_input(ui, iw, "Telefon Amt", "off_phone", &mut c.office_phone, "Durchwahl / Tel.");
+                                        labeled_input(ui, iw, "E-Mail Amt", "off_email", &mut c.office_email, "amt@stadt.de");
                                 });
 
                                 // Gruppe 3 (rechts): Weitere beteiligte Dritte
-                                ui.vertical(|ui| {
-                                    ui.set_width(col_w);
-                                    egui::Frame::none()
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
-                                        .rounding(egui::Rounding::same(8.0))
-                                        .inner_margin(Margin::same(14.0))
-                                        .show(ui, |ui| {
-                                        let iw = (col_w - 28.0).max(160.0);
-                                        ui.label(bold("Weitere beteiligte Dritte").size(13.0).color(STATUS_GREEN));
-                                        ui.add_space(4.0);
-                                        field(ui, iw, "Name / Stelle / Träger", |ui| {
-                                            let _ = text_input(ui, "tp_name", &mut c.third_party_name, iw, "z. B. Schule, Kita, Arzt, Anwalt", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Rolle / Funktion", |ui| {
-                                            let _ = text_input(ui, "tp_role", &mut c.third_party_role, iw, "z. B. Schulbegleitung, Beistand", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "Telefon", |ui| {
-                                            let _ = text_input(ui, "tp_phone", &mut c.third_party_phone, iw, "Telefonnummer", false);
-                                        });
-                                        ui.add_space(6.0);
-                                        field(ui, iw, "E-Mail", |ui| {
-                                            let _ = text_input(ui, "tp_email", &mut c.third_party_email, iw, "kontakt@stelle.de", false);
-                                        });
-                                    });
+                                group_card(ui, col_w, "Weitere beteiligte Dritte", STATUS_GREEN, |ui, iw| {
+                                        labeled_input(ui, iw, "Name / Stelle / Träger", "tp_name", &mut c.third_party_name, "z. B. Schule, Kita, Arzt, Anwalt");
+                                        labeled_input(ui, iw, "Rolle / Funktion", "tp_role", &mut c.third_party_role, "z. B. Schulbegleitung, Beistand");
+                                        labeled_input(ui, iw, "Telefon", "tp_phone", &mut c.third_party_phone, "Telefonnummer");
+                                        labeled_input(ui, iw, "E-Mail", "tp_email", &mut c.third_party_email, "kontakt@stelle.de");
                                 });
                             });
 
@@ -1609,15 +1525,7 @@ impl EvloApp {
                                 }),
                                 cell(1, |ui, cw| {
                                     field(ui, cw, "Dokumentart", |ui| {
-                                        let opts: Vec<String> = DOC_CATEGORIES.iter().map(|s| (*s).to_string()).collect();
-                                        select(
-                                            ui,
-                                            "edit_doc_cat",
-                                            cw,
-                                            &mut self.edit_crm_doc_category,
-                                            &opts,
-                                            |d| d.clone(),
-                                        );
+                                        doc_category_select(ui, "edit_doc_cat", cw, &mut self.edit_crm_doc_category);
                                     })
                                 }),
                                 cell(2, |ui, cw| {
@@ -1635,14 +1543,7 @@ impl EvloApp {
                                                 false,
                                             );
                                             if button(ui, "Datei laden...").clicked() {
-                                                let init_dir = std::path::Path::new(&self.edit_crm_attachment)
-                                                    .parent()
-                                                    .map(|p| p.to_string_lossy().to_string())
-                                                    .filter(|x| !x.is_empty())
-                                                    .unwrap_or_else(|| self.export_dir.clone());
-                                                if let Some(chosen) = pick_file_windows(&init_dir) {
-                                                    self.edit_crm_attachment = copy_attachment_to_case_folder(&chosen, &self.state, &case_fnr);
-                                                }
+                                                attach_file(&mut self.edit_crm_attachment, &self.export_dir, &self.state, &case_fnr);
                                             }
                                         });
                                     })
@@ -1785,15 +1686,7 @@ impl EvloApp {
                             }),
                             cell(1, |ui, cw| {
                                 field(ui, cw, "Dokumentart", |ui| {
-                                    let opts: Vec<String> = DOC_CATEGORIES.iter().map(|s| (*s).to_string()).collect();
-                                    select(
-                                        ui,
-                                        "win_new_doc_cat",
-                                        cw,
-                                        &mut self.crm_doc_category,
-                                        &opts,
-                                        |d| d.clone(),
-                                    );
+                                    doc_category_select(ui, "win_new_doc_cat", cw, &mut self.crm_doc_category);
                                 })
                             }),
                             cell(2, |ui, cw| {
@@ -1811,14 +1704,7 @@ impl EvloApp {
                                             false,
                                         );
                                         if button(ui, "Datei wählen").on_hover_text("Datei auswählen und in den Fallordner kopieren").clicked() {
-                                            let init_dir = Path::new(&self.crm_attachment)
-                                                .parent()
-                                                .map(|p| p.to_string_lossy().to_string())
-                                                .filter(|x| !x.is_empty())
-                                                .unwrap_or_else(|| self.export_dir.clone());
-                                            if let Some(chosen) = pick_file_windows(&init_dir) {
-                                                self.crm_attachment = copy_attachment_to_case_folder(&chosen, &self.state, &case_fnr);
-                                            }
+                                            attach_file(&mut self.crm_attachment, &self.export_dir, &self.state, &case_fnr);
                                         }
                                     });
                                 })
