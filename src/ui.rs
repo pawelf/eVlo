@@ -1,3 +1,11 @@
+//! Hauptfenster der Anwendung (egui).
+//!
+//! Ablauf: egui ruft `update` für jedes Bild neu auf. Dort wird zuerst geprüft, wer
+//! angemeldet ist, dann mit den Datenbanken abgeglichen und zuletzt gezeichnet.
+//!
+//! Weitere Teile: `ui/cases.rs` (Fälle), `ui/contacts.rs` (Kontaktfenster),
+//! `ui/permissions.rs` (Rechteverwaltung).
+
 use crate::config;
 use crate::model::{
     apply_user_renames, new_contact_id, resolve_identity, user_rule_violations, AppState,
@@ -19,6 +27,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::dialogs::{pick_file, pick_folder, save_file_dialog, show_message_box};
+
+mod cases;
+mod contacts;
+mod permissions;
+
+use cases::KA;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -85,6 +99,7 @@ pub struct EvloApp {
 }
 
 impl Default for EvloApp {
+    /// Programmstart: Datenstand laden, Datenordner bestimmen, Abgleich starten.
     fn default() -> Self {
         let default_json = "datenstand_vl.json".to_string();
         let started_from_defaults = !Path::new(&default_json).exists();
@@ -175,6 +190,7 @@ impl Default for EvloApp {
     }
 }
 
+/// Heutiges Datum als JJJJ-MM-TT (so wird gespeichert).
 fn current_date_iso() -> String {
     chrono::Local::now()
         .date_naive()
@@ -182,6 +198,7 @@ fn current_date_iso() -> String {
         .to_string()
 }
 
+/// JJJJ-MM-TT für die Anzeige als TT.MM.JJJJ.
 fn format_date_de(iso: &str) -> String {
     let parts: Vec<&str> = iso.trim().split('-').collect();
     if parts.len() == 3 && parts[0].len() == 4 {
@@ -191,6 +208,7 @@ fn format_date_de(iso: &str) -> String {
     }
 }
 
+/// Mehrzeiliges Notizfeld.
 fn multiline_note_input(ui: &mut Ui, id_salt: impl std::hash::Hash, width: f32, val: &mut String, hint: &str) {
     ui.push_id(id_salt, |ui| {
         let inner_w = (width - 16.0).max(120.0);
@@ -217,6 +235,7 @@ fn multiline_note_input(ui: &mut Ui, id_salt: impl std::hash::Hash, width: f32, 
     });
 }
 
+/// Nächstes freies Aktenzeichen, z. B. VL-2026-L2-001.
 fn next_free_file_number(cases: &[CaseRecord], first_date: &str, lotse: u32) -> String {
     let year = first_date
         .split('-')
@@ -248,6 +267,7 @@ fn next_free_file_number(cases: &[CaseRecord], first_date: &str, lotse: u32) -> 
     format!("{prefix}{next_n:03}")
 }
 
+/// Fasst Dokumentart und Dateipfad zu einem gespeicherten Text zusammen.
 fn pack_attachment(category: &str, path: &str) -> String {
     let p = path.trim();
     if p.is_empty() {
@@ -261,6 +281,7 @@ fn pack_attachment(category: &str, path: &str) -> String {
     }
 }
 
+/// Gegenstück zu `pack_attachment`: liefert (Dokumentart, Pfad).
 fn unpack_attachment(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
@@ -271,7 +292,7 @@ fn unpack_attachment(raw: &str) -> (String, String) {
     ("Schweigepflichtsentbindung".to_string(), trimmed.to_string())
 }
 
-
+/// Beschriftetes Textfeld mit Abstand darunter.
 fn labeled_input(ui: &mut Ui, width: f32, label: &str, id: &str, value: &mut String, hint: &str) {
     field(ui, width, label, |ui| {
         let _ = text_input(ui, id, value, width, hint, false);
@@ -304,6 +325,7 @@ const DOC_CATEGORIES: &[&str] = &[
     "Sonstiges Dokument",
 ];
 
+/// Auswahlliste der Dokumentarten.
 fn doc_category_select(ui: &mut Ui, id: &str, width: f32, value: &mut String) {
     let options: Vec<String> = DOC_CATEGORIES.iter().map(|s| (*s).to_string()).collect();
     select(ui, id, width, value, &options, |d| d.clone());
@@ -321,6 +343,7 @@ fn attach_file(attachment: &mut String, fallback_dir: &str, state: &AppState, ca
     }
 }
 
+/// Macht aus einem Text einen unter Windows erlaubten Ordnernamen.
 pub(crate) fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
     let src = if trimmed.is_empty() { fallback.trim() } else { trimmed };
@@ -342,46 +365,7 @@ pub(crate) fn sanitize_folder_name(raw: &str, fallback: &str) -> String {
     }
 }
 
-const KA: &str = "keine Angabe";
-const CUSTODY: &[&str] = &[KA, "gemeinsame Sorge", "alleinige Sorge Mutter", "alleinige Sorge Vater", "Vormundschaft", "Pflegschaft für Teilbereiche", "volljährig", "Sonstiges"];
-const NATIONALITY: &[&str] = &[KA, "deutsch", "EU-Ausland", "Nicht-EU", "staatenlos", "ungeklärt"];
-const INSTITUTION: &[&str] = &[KA, "keine", "Kindertagesstätte", "Grundschule", "weiterführende Schule", "Förderschule", "Berufsschule / Ausbildung", "Werkstatt / Tagesförderung", "Sonstiges"];
-const CONTACTED_BY: &[&str] = &[KA, "junger Mensch selbst", "Eltern(-teil)", "Pflegeeltern", "Vormund / gesetzliche Vertretung", "Fachkraft", "Sonstige"];
-const ACCESS_VIA: &[&str] = &[KA, "Jugendamt", "Sozialamt", "Kita / Schule", "Arzt / Klinik / Therapie", "Beratungsstelle", "Internet / Flyer", "persönliche Empfehlung", "Sonstiges"];
-
-/// Auswahlfelder zur Person, beim Anlegen und in den Falldetails. Gibt `true` bei Änderung zurück.
-fn profile_fields(ui: &mut egui::Ui, id: &str, values: [&mut String; 5], imp: [&mut bool; 4]) -> bool {
-    let mut changed = false;
-    let lists = [
-        ("Sorgerecht", CUSTODY),
-        ("Staatsangehörigkeit", NATIONALITY),
-        ("Einrichtung", INSTITUTION),
-        ("Kontaktaufnahme durch", CONTACTED_BY),
-        ("Zugang über", ACCESS_VIA),
-    ];
-    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
-        for (value, (label, options)) in values.into_iter().zip(lists) {
-            ui.label(label);
-            egui::ComboBox::from_id_salt((id, label))
-                .width(190.0)
-                .selected_text(value.as_str())
-                .show_ui(ui, |ui| {
-                    for o in options {
-                        changed |= ui.selectable_value(value, o.to_string(), *o).changed();
-                    }
-                });
-            ui.end_row();
-        }
-    });
-    ui.label("Beeinträchtigungen (nichts angekreuzt = keine Angabe)");
-    ui.horizontal_wrapped(|ui| {
-        for (on, label) in imp.into_iter().zip(["körperlich", "geistig", "seelisch", "Sinnesbeeinträchtigung"]) {
-            changed |= ui.checkbox(on, label).changed();
-        }
-    });
-    changed
-}
-
+/// Anhang-Ordner eines Falls: `<Datenordner>/lotse_<id>/anhaenge/<Aktenzeichen>`.
 fn vl_case_dir(state: &AppState, case_fnr: &str) -> std::path::PathBuf {
     let id = state
         .cases
@@ -395,6 +379,7 @@ fn vl_case_dir(state: &AppState, case_fnr: &str) -> std::path::PathBuf {
         .join(sanitize_folder_name(case_fnr, "Fall"))
 }
 
+/// Kopiert eine Datei in den Fallordner und liefert den neuen Pfad.
 fn copy_attachment_to_case_folder(
     src_path: &str,
     state: &AppState,
@@ -426,6 +411,7 @@ fn copy_attachment_to_case_folder(
         Err(_) => src_path.trim().to_string(),
     }
 }
+/// Öffnet einen Anhang mit dem Standardprogramm des Betriebssystems.
 fn open_attachment_in_os(raw_attachment: &str) -> Result<String, String> {
     let (_, path) = unpack_attachment(raw_attachment);
     if path.is_empty() {
@@ -451,6 +437,8 @@ fn open_attachment_in_os(raw_attachment: &str) -> Result<String, String> {
     }
 }
 
+/// Zählt die Kontakte je Medium im Fall hoch (`delta` > 0) oder herunter.
+/// Videokonferenzen zählen als persönliche Kontakte.
 fn adjust_case_contact_counter(case: &mut CaseRecord, medium: ContactMedium, delta: i32) {
     let apply = |val: &mut u32| {
         if delta >= 0 {
@@ -468,139 +456,13 @@ fn adjust_case_contact_counter(case: &mut CaseRecord, medium: ContactMedium, del
     }
 }
 
-/// Kompakte Fallübersicht & vollständige Fallansicht mit allen Angaben aus CaseRecord.
-fn render_full_case_view(ui: &mut Ui, c: &CaseRecord, case_contacts_count: usize) {
-    ui.add_space(6.0);
-    w::subtle_wrap(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(bold(format!("Fallübersicht & Fallakte · {}", c.file_number)).size(14.0));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("Erfasste CRM-Kontakte im Fall: {case_contacts_count}"))
-                        .size(12.5)
-                        .color(STATUS_BLUE),
-                );
-            });
-        });
-        ui.add_space(4.0);
-
-        let age_txt = c
-            .age_at_first_contact
-            .map(|a| format!("{a} Jahre"))
-            .unwrap_or_else(|| "k.A.".to_string());
-
-        let mut impairments = Vec::new();
-        if c.imp_physical {
-            impairments.push("körperlich");
-        }
-        if c.imp_mental {
-            impairments.push("geistig");
-        }
-        if c.imp_psych {
-            impairments.push("seelisch");
-        }
-        if c.imp_sensory {
-            impairments.push("Sinne");
-        }
-        let imp_txt = if impairments.is_empty() {
-            "keine angegeben".to_string()
-        } else {
-            impairments.join(", ")
-        };
-
-        let lg_txt = |lg: &LeistungsGruppeState| {
-            format!("{} / Rechtsmittel: {}", lg.stage.label(), lg.remedy.label())
-        };
-
-        egui::Grid::new(("full_case_grid", &c.file_number))
-            .num_columns(2)
-            .spacing([18.0, 5.0])
-            .show(ui, |ui| {
-                ui.label(semibold("Bezirk / Alter / Geschlecht:"));
-                ui.label(format!(
-                    "{} · {} · {}",
-                    c.district,
-                    age_txt,
-                    c.gender.label()
-                ));
-                ui.end_row();
-
-                ui.label(semibold("Zuständig / Grundanliegen:"));
-                ui.label(format!("{} · {}", c.owner, c.basic_request.label()));
-                ui.end_row();
-
-                ui.label(semibold("Erstkontakt / Zugang:"));
-                ui.label(format!(
-                    "{} (gesperrt: {}) · durch: {} · über: {}",
-                    c.first_contact_date,
-                    if c.first_contact_locked { "ja" } else { "nein" },
-                    c.contacted_by,
-                    c.access_via
-                ));
-                ui.end_row();
-
-                ui.label(semibold("Sorgerecht / Staatsang. / Einrichtung:"));
-                ui.label(format!(
-                    "{} · {} · {}",
-                    c.custody_info, c.nationality, c.institution_visit
-                ));
-                ui.end_row();
-
-                ui.label(semibold("Beeinträchtigungen:"));
-                ui.label(&imp_txt);
-                ui.end_row();
-
-                ui.label(semibold("Medizinische Reha:"));
-                ui.label(lg_txt(&c.med_reha));
-                ui.end_row();
-
-                ui.label(semibold("Teilhabe Arbeit:"));
-                ui.label(lg_txt(&c.work_rehab));
-                ui.end_row();
-
-                ui.label(semibold("Teilhabe Bildung:"));
-                ui.label(lg_txt(&c.edu_rehab));
-                ui.end_row();
-
-                ui.label(semibold("Soziale Teilhabe:"));
-                ui.label(lg_txt(&c.social_rehab));
-                ui.end_row();
-
-                ui.label(semibold("Kontakte (Tel / Pers / Schrift):"));
-                ui.label(format!(
-                    "{} / {} / {}  (aktive LG: {})",
-                    c.contacts_phone,
-                    c.contacts_personal,
-                    c.contacts_written,
-                    c.active_lg_count()
-                ));
-                ui.end_row();
-
-                ui.label(semibold("Beendigung:"));
-                ui.label(format!(
-                    "Datum: {} · Grund: {}",
-                    if c.end_date.trim().is_empty() {
-                        "-"
-                    } else {
-                        c.end_date.trim()
-                    },
-                    if c.end_reason.trim().is_empty() {
-                        "-"
-                    } else {
-                        c.end_reason.trim()
-                    }
-                ));
-                ui.end_row();
-            });
-    });
-}
-
 /// Breite der Hauptspalte (main { max-width: 1280px; padding: 20px })
 const MAIN_MAX_WIDTH: f32 = 1280.0;
 const MAIN_PADDING: f32 = 20.0;
 const SECTION_GAP: f32 = 16.0;
 
 impl eframe::App for EvloApp {
+    /// Wird für jedes Bild aufgerufen: Anmeldung, Abgleich, Oberfläche.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Anmeldung kommt aus dem Windows-Konto
         let identity = resolve_identity(&self.state.users, &self.windows_user);
@@ -789,6 +651,7 @@ impl eframe::App for EvloApp {
     }
 }
 
+/// Name des Kindes für die Fallliste, sonst „-“.
 fn case_overview_name(c: &CaseRecord) -> String {
     let ln = c.child_last_name.trim();
     let fn_ = c.child_first_name.trim();
@@ -809,9 +672,7 @@ fn case_overview_name(c: &CaseRecord) -> String {
 }
 
 impl EvloApp {
-    // ---------------------------------------------------------------------------------------
-    // Kopfzeile (<header>): Marke links, Reiter mittig, Benutzerwahl rechts
-    // ---------------------------------------------------------------------------------------
+    /// Menüleiste, Register, Tastenkürzel und Anzeige der angemeldeten Person.
     fn top_bar(
         &mut self,
         ctx: &egui::Context,
@@ -939,9 +800,7 @@ impl EvloApp {
         });
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Fußzeile (<footer>): Statusleiste und Einstellungen
-    // ---------------------------------------------------------------------------------------
+    /// Statusleiste, Einstellungsdialog und Rückfrage beim JSON-Import.
     fn footer(&mut self, ctx: &egui::Context, is_admin: bool, can_edit_contacts: bool) {
         egui::TopBottomPanel::bottom("bottom_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1085,783 +944,7 @@ impl EvloApp {
         }
     }
 
-    fn load_contact_into_editor(&mut self, entry: &CrmContactEntry) {
-        let (doc_cat, doc_path) = unpack_attachment(&entry.attachment_path);
-        self.selected_contact_id = Some(entry.id.clone());
-        self.edit_crm_date = entry.date.clone();
-        self.edit_crm_medium = entry.medium;
-        self.edit_crm_type = entry.contact_type.clone();
-        self.edit_crm_minutes = entry.minutes;
-        self.edit_crm_doc_category = doc_cat;
-        self.edit_crm_attachment = doc_path;
-        self.edit_crm_note = entry.note.clone();
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Eigenes Fenster: Alle Kontakte des Einzelfalls & Einzelkontakt-Ansicht/-Bearbeitung
-    // ---------------------------------------------------------------------------------------
-    fn case_contacts_window(&mut self, ctx: &egui::Context, can_edit_contacts: bool, is_admin: bool) {
-        if !self.contact_window_open {
-            return;
-        }
-        let Some(case_fnr) = self
-            .state
-            .cases
-            .get(self.selected_case_idx)
-            .map(|c| c.file_number.clone())
-        else {
-            self.contact_window_open = false;
-            return;
-        };
-
-        let mut open = self.contact_window_open;
-        let mut select_id: Option<String> = None;
-        let mut save_new = false;
-        let mut add_type = false;
-        let mut save_edit = false;
-        let mut delete_id: Option<String> = None;
-        let mut open_doc_raw: Option<String> = None;
-
-
-        let editing_existing = self.selected_contact_id.is_some();
-
-        egui::Window::new(format!("Dokumentation & Kontakte · Fall {case_fnr}"))
-            .collapsible(true)
-            .resizable([false, true])
-            .default_height(640.0)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                // Feste Breite: sonst wächst das Fenster Bild für Bild mit seinem Inhalt
-                let width = (ui.ctx().screen_rect().width() - 40.0).min(1100.0);
-                ui.set_width(width);
-                egui::ScrollArea::both()
-                    .id_salt("doc_window_outer_scroll")
-                    .max_width(width)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                ui.set_width(width - 16.0);
-                let case_contacts: Vec<CrmContactEntry> = self
-                    .state
-                    .contacts
-                    .iter()
-                    .filter(|k| k.file_number == case_fnr)
-                    .cloned()
-                    .collect();
-
-                // Bearbeitbare Einzelfall-Stammdaten: Familie, zuständiges Amt & Startphase
-                if let Some(c) = self.state.cases.iter_mut().find(|c| c.file_number == case_fnr) {
-                    egui::CollapsingHeader::new(
-                        bold("Einzelfall-Kontaktdaten: Familie | Ämter | Weitere beteiligte Dritte").size(13.5)
-                    )
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(can_edit_contacts, |ui| {
-                            const OFFICES: &[&str] = &[
-                                "",
-                                "Jugendamt",
-                                "Sozialamt",
-                                "Jugendamt & Sozialamt",
-                                "Sonstiges Amt / Träger",
-                            ];
-                            const PHASES: &[&str] = &[
-                                "Erstkontakt / Klärung",
-                                "Antragstellung / Teilhabeprüfung",
-                                "Widerspruch / Klage",
-                                "Laufende Begleitung / Hilfeplan",
-                            ];
-                            let offices: Vec<String> = OFFICES.iter().map(|s| (*s).to_string()).collect();
-                            let phases: Vec<String> = PHASES.iter().map(|s| (*s).to_string()).collect();
-                            let snap_before: [String; 15] = [
-                                c.family_address.clone(),
-                                c.family_phone.clone(),
-                                c.family_email.clone(),
-                                c.responsible_office.clone(),
-                                c.office_contact_person.clone(),
-                                c.office_file_number.clone(),
-                                c.office_phone.clone(),
-                                c.office_email.clone(),
-                                c.third_party_name.clone(),
-                                c.third_party_role.clone(),
-                                c.third_party_phone.clone(),
-                                c.third_party_email.clone(),
-                                c.start_phase.clone(),
-                                c.child_first_name.clone(),
-                                c.child_last_name.clone(),
-                            ];
-
-                            let total_w = ui.available_width();
-                            let col_gap = 16.0;
-                            let col_w = ((total_w - 2.0 * col_gap - 8.0) / 3.0).max(210.0);
-
-                            ui.add_space(6.0);
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = col_gap;
-
-                                // Gruppe 1 (links): Familie
-                                group_card(ui, col_w, "Familie", ACCENT_RED, |ui, iw| {
-                                        labeled_input(ui, iw, "Vorname Indexkind", "child_fn", &mut c.child_first_name, "Vorname");
-                                        labeled_input(ui, iw, "Nachname Indexkind", "child_ln", &mut c.child_last_name, "Nachname / Familienname");
-                                        labeled_input(ui, iw, "Adresse der Familie", "fam_addr", &mut c.family_address, "Straße, Hausnr., PLZ Ort");
-                                        labeled_input(ui, iw, "Telefon Familie", "fam_phone", &mut c.family_phone, "Telefonnummer");
-                                        labeled_input(ui, iw, "E-Mail Familie", "fam_email", &mut c.family_email, "name@beispiel.de");
-                                        field(ui, iw, "Phase zu Beginn", |ui| {
-                                            select(ui, "start_phase", iw, &mut c.start_phase, &phases, |p| p.clone());
-                                        });
-                                });
-
-                                // Gruppe 2 (Mitte): Ämter
-                                group_card(ui, col_w, "Ämter", STATUS_BLUE, |ui, iw| {
-                                        field(ui, iw, "Zuständiges Amt", |ui| {
-                                            select(ui, "resp_office", iw, &mut c.responsible_office, &offices, |o| {
-                                                if o.is_empty() { "– bitte wählen –".to_string() } else { o.clone() }
-                                            });
-                                        });
-                                        ui.add_space(6.0);
-                                        labeled_input(ui, iw, "Ansprechpartner im Amt", "off_person", &mut c.office_contact_person, "Name Ansprechpartner");
-                                        labeled_input(ui, iw, "Aktenzeichen Amt", "off_fnr", &mut c.office_file_number, "z. B. AZ-123/26");
-                                        labeled_input(ui, iw, "Telefon Amt", "off_phone", &mut c.office_phone, "Durchwahl / Tel.");
-                                        labeled_input(ui, iw, "E-Mail Amt", "off_email", &mut c.office_email, "amt@stadt.de");
-                                });
-
-                                // Gruppe 3 (rechts): Weitere beteiligte Dritte
-                                group_card(ui, col_w, "Weitere beteiligte Dritte", STATUS_GREEN, |ui, iw| {
-                                        labeled_input(ui, iw, "Name / Stelle / Träger", "tp_name", &mut c.third_party_name, "z. B. Schule, Kita, Arzt, Anwalt");
-                                        labeled_input(ui, iw, "Rolle / Funktion", "tp_role", &mut c.third_party_role, "z. B. Schulbegleitung, Beistand");
-                                        labeled_input(ui, iw, "Telefon", "tp_phone", &mut c.third_party_phone, "Telefonnummer");
-                                        labeled_input(ui, iw, "E-Mail", "tp_email", &mut c.third_party_email, "kontakt@stelle.de");
-                                });
-                            });
-
-                            let snap_after: [&str; 15] = [
-                                c.family_address.as_str(),
-                                c.family_phone.as_str(),
-                                c.family_email.as_str(),
-                                c.responsible_office.as_str(),
-                                c.office_contact_person.as_str(),
-                                c.office_file_number.as_str(),
-                                c.office_phone.as_str(),
-                                c.office_email.as_str(),
-                                c.third_party_name.as_str(),
-                                c.third_party_role.as_str(),
-                                c.third_party_phone.as_str(),
-                                c.third_party_email.as_str(),
-                                c.start_phase.as_str(),
-                                c.child_first_name.as_str(),
-                                c.child_last_name.as_str(),
-                            ];
-                            if snap_before
-                                .iter()
-                                .zip(snap_after.iter())
-                                .any(|(before, after)| before.as_str() != *after)
-                            {
-                                self.engine.force_sync = true;
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                }
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        bold(format!(
-                            "Erfasste Kontakte & Dokumente im Fall {case_fnr} ({})",
-                            case_contacts.len()
-                        ))
-                        .size(14.0),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, "Als Excel exportieren").clicked() {
-                            if let Some(case) = self.state.cases.iter().find(|c| c.file_number == case_fnr) {
-                                let base_dir = vl_case_dir(&self.state, &case_fnr);
-                                let _ = std::fs::create_dir_all(&base_dir);
-                                let fam_clean = sanitize_folder_name(&case_fnr, "Fall");
-                                let secs = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_secs())
-                                    .unwrap_or(0);
-                                let stamp = format!("{}_{}", current_date_iso().replace('-', ""), secs % 86400);
-                                let target = base_dir.join(format!("Kontaktdokumentation_{fam_clean}_{stamp}.xlsx"));
-                                match crate::excel::write_case_export_workbook(
-                                    &target.to_string_lossy(),
-                                    case,
-                                    &case_contacts,
-                                ) {
-                                    Ok(()) => {
-                                        let msg = format!("Excel-Export abgeschlossen:\n{}", target.display());
-                                        self.state.status_msg = msg.replace('\n', " ");
-                                        show_message_box("Excel-Export erfolgreich", &msg, false);
-                                    }
-                                    Err(e) => {
-                                        let msg = format!("Excel-Export fehlgeschlagen:\n{e}");
-                                        self.state.status_msg = msg.replace('\n', " ");
-                                        show_message_box("Fehler beim Excel-Export", &msg, true);
-                                    }
-                                }
-                            }
-                        }
-                    });
-                });
-
-                if case_contacts.is_empty() {
-                    ui.label(
-                        RichText::new("Für diesen Fall sind noch keine Kontakte erfasst.")
-                            .size(13.0)
-                            .color(TEXT_MUTED),
-                    );
-                } else {
-                    let list_max_h = (ui.available_height() - 250.0).max(140.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(list_max_h)
-                        .auto_shrink([false, true])
-                        .id_salt("win_case_contacts_scroll")
-                        .show(ui, |ui| {
-                            let header_cell = |ui: &mut Ui, label: &str| {
-                                let rect = ui.max_rect();
-                                ui.painter().rect_filled(rect, 0.0, TABLE_HEADER);
-                                ui.painter().hline(
-                                    rect.x_range(),
-                                    rect.bottom() - 0.5,
-                                    Stroke::new(1.0_f32, BORDER_LIGHT),
-                                );
-                                egui::Frame::none()
-                                    .inner_margin(Margin::symmetric(8.0, 6.0))
-                                    .show(ui, |ui| {
-                                        ui.label(bold(label).size(12.5));
-                                    });
-                            };
-
-                            TableBuilder::new(ui)
-                                .striped(true)
-                                .vscroll(false)
-                                .resizable(true)
-                                .column(Column::initial(96.0).resizable(true))   // Datum
-                                .column(Column::initial(105.0).resizable(true))  // Medium
-                                .column(Column::initial(195.0).resizable(true))  // Kontakttyp
-                                .column(Column::initial(64.0).resizable(true))   // Dauer
-                                .column(Column::initial(125.0).resizable(true))  // Lotse
-                                .column(Column::initial(135.0).resizable(true))  // Vermerk (12 Zeichen + ...)
-                                .column(Column::remainder().at_least(150.0).resizable(true)) // Datei / Download
-                                .header(30.0, |mut header| {
-                                    for h in [
-                                        "Datum",
-                                        "Medium",
-                                        "Kontakttyp",
-                                        "Min.",
-                                        "Lotse",
-                                        "Vermerk",
-                                        "Datei",
-                                    ] {
-                                        header.col(|ui| header_cell(ui, h));
-                                    }
-                                })
-                                .body(|body| {
-                                    body.rows(30.0, case_contacts.len(), |mut row| {
-                                        let k = &case_contacts[row.index()];
-                                        let is_sel = self.selected_contact_id.as_deref()
-                                            == Some(k.id.as_str());
-
-                                        let note_one_line = k.note.replace(['\r', '\n'], " ");
-                                        let note_trimmed = note_one_line.trim();
-                                        const PREVIEW_MAX_CHARS: usize = 12;
-                                        let (note_preview, was_truncated) =
-                                            if note_trimmed.is_empty() {
-                                                ("–".to_string(), false)
-                                            } else {
-                                                let mut chars = note_trimmed.chars();
-                                                let short: String =
-                                                    chars.by_ref().take(PREVIEW_MAX_CHARS).collect();
-                                                if chars.next().is_some() {
-                                                    (format!("{}...", short), true)
-                                                } else {
-                                                    (note_trimmed.to_string(), false)
-                                                }
-                                            };
-
-                                        let paint_cell_bg = |ui: &mut Ui| {
-                                            let rect = ui.max_rect();
-                                            if is_sel {
-                                                ui.painter().rect_filled(
-                                                    rect,
-                                                    0.0,
-                                                    Color32::from_rgb(252, 232, 234),
-                                                );
-                                            }
-                                            ui.painter().hline(
-                                                rect.x_range(),
-                                                rect.bottom() - 0.5,
-                                                Stroke::new(1.0_f32, BORDER_LIGHT),
-                                            );
-                                        };
-
-                                        let mut text_cell = |ui: &mut Ui, txt: &str, tooltip: Option<&str>| {
-                                            paint_cell_bg(ui);
-                                            let resp = egui::Frame::none()
-                                                .inner_margin(Margin::symmetric(8.0, 5.0))
-                                                .show(ui, |ui| {
-                                                    let rt = RichText::new(txt)
-                                                        .size(12.5)
-                                                        .color(TEXT_PRIMARY);
-                                                    let rt = if is_sel { rt.strong() } else { rt };
-                                                    ui.add(
-                                                        egui::Label::new(rt)
-                                                            .sense(egui::Sense::click()),
-                                                    )
-                                                })
-                                                .inner;
-                                            let resp = if let Some(tip) = tooltip {
-                                                resp.on_hover_text(tip)
-                                            } else {
-                                                resp
-                                            };
-                                            if resp.clicked() {
-                                                select_id = Some(k.id.clone());
-                                            }
-                                        };
-
-                                        row.col(|ui| text_cell(ui, &format_date_de(&k.date), Some(&k.date)));
-                                        row.col(|ui| text_cell(ui, k.medium.label(), None));
-                                        row.col(|ui| text_cell(ui, &k.contact_type, Some(&k.contact_type)));
-                                        row.col(|ui| text_cell(ui, &format!("{} Min.", k.minutes), None));
-                                        row.col(|ui| text_cell(ui, &k.owner, Some(&k.owner)));
-                                        row.col(|ui| {
-                                            let tip = if was_truncated {
-                                                Some(k.note.trim())
-                                            } else {
-                                                None
-                                            };
-                                            text_cell(ui, &note_preview, tip);
-                                        });
-                                        row.col(|ui| {
-                                            paint_cell_bg(ui);
-                                            egui::Frame::none()
-                                                .inner_margin(Margin::symmetric(8.0, 3.0))
-                                                .show(ui, |ui| {
-                                                    if !k.attachment_path.trim().is_empty() {
-                                                        if button(ui, "Öffnen / Download").clicked() {
-                                                            open_doc_raw = Some(k.attachment_path.clone());
-                                                        }
-                                                    } else {
-                                                        ui.label(
-                                                            RichText::new("–")
-                                                                .size(12.5)
-                                                                .color(TEXT_MUTED),
-                                                        );
-                                                    }
-                                                });
-                                        });
-                                    });
-                                });
-                        });
-                }
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                if let Some(ref cid) = self.selected_contact_id {
-                    if let Some(orig) = self.state.contacts.iter().find(|k| &k.id == cid).cloned() {
-                        ui.label(
-                            bold(format!("Kontakt bearbeiten · ID: {}", orig.id)).size(14.0),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "Fall: {}  |  Erfasst von: {}  |  Datum (DE): {}",
-                                orig.file_number,
-                                orig.owner,
-                                format_date_de(&self.edit_crm_date)
-                            ))
-                            .size(12.0)
-                            .color(TEXT_MUTED),
-                        );
-                        ui.add_space(4.0);
-
-                        ui.add_enabled_ui(can_edit_contacts, |ui| {
-                            let media = ContactMedium::ALL;
-                            let types = self.state.contact_types.clone();
-                            let edit_cells = vec![
-                                cell(1, |ui, cw| {
-                                    field(ui, cw, &format!("Datum ({})", format_date_de(&self.edit_crm_date)), |ui| {
-                                        ui.horizontal(|ui| {
-                                            let btn_w = 56.0;
-                                            let sp = ui.spacing().item_spacing.x;
-                                            let dw = (cw - btn_w - sp).max(95.0);
-                                            w::date_input(ui, "edit_crm_date", &mut self.edit_crm_date, dw, false);
-                                            if button(ui, "Heute").clicked() {
-                                                self.edit_crm_date = current_date_iso();
-                                            }
-                                        });
-                                    })
-                                }),
-                                cell(1, |ui, cw| {
-                                    field(ui, cw, "Medium", |ui| {
-                                        select(
-                                            ui,
-                                            "edit_crm_med",
-                                            cw,
-                                            &mut self.edit_crm_medium,
-                                            &media,
-                                            |m| m.label().to_string(),
-                                        );
-                                    })
-                                }),
-                                cell(1, |ui, cw| {
-                                    field(ui, cw, "Kontakttyp", |ui| {
-                                        select(
-                                            ui,
-                                            "edit_crm_typ",
-                                            cw,
-                                            &mut self.edit_crm_type,
-                                            &types,
-                                            |t| t.clone(),
-                                        );
-                                    })
-                                }),
-                                cell(1, |ui, cw| {
-                                    field(ui, cw, "Dauer (Min.)", |ui| {
-                                        number_input(ui, "edit_crm_min", cw, &mut self.edit_crm_minutes, 999);
-                                    })
-                                }),
-                                cell(1, |ui, cw| {
-                                    field(ui, cw, "Dokumentart", |ui| {
-                                        doc_category_select(ui, "edit_doc_cat", cw, &mut self.edit_crm_doc_category);
-                                    })
-                                }),
-                                cell(2, |ui, cw| {
-                                    field(ui, cw, "Datei / Schweigepflichtsentbindung", |ui| {
-                                        ui.horizontal(|ui| {
-                                            let btn_w = 104.0;
-                                            let sp = ui.spacing().item_spacing.x;
-                                            let inp_w = (cw - btn_w - sp).max(100.0);
-                                            text_input(
-                                                ui,
-                                                "edit_crm_file",
-                                                &mut self.edit_crm_attachment,
-                                                inp_w,
-                                                "Dateipfad...",
-                                                false,
-                                            );
-                                            if button(ui, "Datei laden...").clicked() {
-                                                attach_file(&mut self.edit_crm_attachment, &self.export_dir, &self.state, &case_fnr);
-                                            }
-                                        });
-                                    })
-                                }),
-                                cell(3, |ui, cw| {
-                                    field(ui, cw, "Dokumentation / Vermerk (Zeilenumbruch möglich)", |ui| {
-                                        multiline_note_input(
-                                            ui,
-                                            "edit_crm_note_ml",
-                                            cw,
-                                            &mut self.edit_crm_note,
-                                            "Mehrzeiliger Vermerk (Enter für Zeilenumbruch)...",
-                                        );
-                                    })
-                                }),
-                            ];
-                            grid(ui, 200.0, 14.0, 10.0, edit_cells);
-
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                if primary_button(ui, "Änderungen speichern").clicked() {
-                                    save_edit = true;
-                                }
-                                if !orig.attachment_path.trim().is_empty()
-                                    && button(ui, "Angehängte Datei öffnen").clicked()
-                                {
-                                    open_doc_raw = Some(orig.attachment_path.clone());
-                                }
-                                if is_admin && button(ui, "Kontakt löschen").clicked() {
-                                    delete_id = Some(orig.id.clone());
-                                }
-                            });
-
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                let is_ended = self
-                                    .state
-                                    .cases
-                                    .iter()
-                                    .find(|c| c.file_number == case_fnr)
-                                    .map(|c| !c.end_date.trim().is_empty())
-                                    .unwrap_or(false);
-                                if !is_ended {
-                                    if button(ui, "Fall beenden").clicked() {
-                                        if let Some(c) = self
-                                            .state
-                                            .cases
-                                            .iter_mut()
-                                            .find(|c| c.file_number == case_fnr)
-                                        {
-                                            c.end_date = current_date_iso();
-                                            if c.end_reason.trim().is_empty() {
-                                                c.end_reason = "abgeschlossen".to_string();
-                                            }
-                                            self.engine.force_sync = true;
-                                            self.state.status_msg = format!(
-                                                "Fall {} als beendet markiert ({}).",
-                                                c.file_number, c.end_date
-                                            );
-                                            ui.ctx().request_repaint();
-                                        }
-                                    }
-                                } else if is_admin
-                                    && button(ui, "Fall wieder aktivieren").clicked()
-                                {
-                                    if let Some(c) = self
-                                        .state
-                                        .cases
-                                        .iter_mut()
-                                        .find(|c| c.file_number == case_fnr)
-                                    {
-                                        c.end_date.clear();
-                                        c.end_reason.clear();
-                                        self.engine.force_sync = true;
-                                        self.state.status_msg = format!(
-                                            "Fall {} wieder aktiviert.",
-                                            c.file_number
-                                        );
-                                        ui.ctx().request_repaint();
-                                    }
-                                }
-                            });
-                        });
-                    }
-                }
-
-                if !editing_existing {
-                    ui.label(bold("Neuen CRM-Kontakt & Dokumentationsnachweis erfassen").size(14.0));
-                    ui.label(
-                        RichText::new(format!("Datum (DE): {}", format_date_de(&self.crm_date)))
-                            .size(12.0)
-                            .color(TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-                    ui.add_enabled_ui(can_edit_contacts, |ui| {
-                        let media = ContactMedium::ALL;
-                        let types = self.state.contact_types.clone();
-                        let new_cells = vec![
-                            cell(1, |ui, cw| {
-                                field(ui, cw, &format!("Datum ({})", format_date_de(&self.crm_date)), |ui| {
-                                    ui.horizontal(|ui| {
-                                        let btn_w = 56.0;
-                                        let sp = ui.spacing().item_spacing.x;
-                                        let dw = (cw - btn_w - sp).max(95.0);
-                                        w::date_input(ui, "win_new_crm_date", &mut self.crm_date, dw, false);
-                                        if button(ui, "Heute").clicked() {
-                                            self.crm_date = current_date_iso();
-                                        }
-                                    });
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Medium", |ui| {
-                                    select(
-                                        ui,
-                                        "win_new_crm_med",
-                                        cw,
-                                        &mut self.crm_medium,
-                                        &media,
-                                        |m| m.label().to_string(),
-                                    );
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Kontakttyp", |ui| {
-                                    select(
-                                        ui,
-                                        "win_new_crm_typ",
-                                        cw,
-                                        &mut self.crm_type,
-                                        &types,
-                                        |t| t.clone(),
-                                    );
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Dauer (Min.)", |ui| {
-                                    number_input(ui, "win_new_crm_min", cw, &mut self.crm_minutes, 999);
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Dokumentart", |ui| {
-                                    doc_category_select(ui, "win_new_doc_cat", cw, &mut self.crm_doc_category);
-                                })
-                            }),
-                            cell(2, |ui, cw| {
-                                field(ui, cw, "Datei / Dateipfad (z. B. Schweigepflichtsentbindung.pdf)", |ui| {
-                                    ui.horizontal(|ui| {
-                                        let btn_w = 86.0;
-                                        let spacing = ui.spacing().item_spacing.x;
-                                        let inp_w = (cw - btn_w - spacing).max(110.0);
-                                        text_input(
-                                            ui,
-                                            "win_new_crm_file",
-                                            &mut self.crm_attachment,
-                                            inp_w,
-                                            "Pfad zur Datei eingeben...",
-                                            false,
-                                        );
-                                        if button(ui, "Datei wählen").on_hover_text("Datei auswählen und in den Fallordner kopieren").clicked() {
-                                            attach_file(&mut self.crm_attachment, &self.export_dir, &self.state, &case_fnr);
-                                        }
-                                    });
-                                })
-                            }),
-                            cell(3, |ui, cw| {
-                                field(ui, cw, "Dokumentation / Vermerk (Zeilenumbruch möglich)", |ui| {
-                                    multiline_note_input(
-                                        ui,
-                                        "win_new_crm_note_ml",
-                                        cw,
-                                        &mut self.crm_note,
-                                        "Inhalt, Ergebnis & nächster Schritt (Enter für Zeilenumbruch)...",
-                                    );
-                                })
-                            }),
-                        ];
-                        grid(ui, 200.0, 14.0, 10.0, new_cells);
-
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if primary_button(ui, "Kontakt speichern").clicked() {
-                                save_new = true;
-                            }
-                            if !self.crm_attachment.trim().is_empty()
-                                && button(ui, "Datei entfernen").clicked()
-                            {
-                                self.crm_attachment.clear();
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if button(ui, "Typ ergänzen").clicked() {
-                                    add_type = true;
-                                }
-                                text_input(
-                                    ui,
-                                    "win_new_crm_type",
-                                    &mut self.new_crm_type,
-                                    180.0,
-                                    "z.B. Netzwerkkonferenz",
-                                    false,
-                                );
-                                ui.label(
-                                    RichText::new("Neuer Kontakttyp:").size(12.5).color(TEXT_MUTED),
-                                );
-                            });
-                        });
-                    });
-                }
-                });
-            });
-
-        self.contact_window_open = open;
-
-        if let Some(raw_doc) = open_doc_raw {
-            self.state.status_msg = match open_attachment_in_os(&raw_doc) {
-                Ok(msg) => msg,
-                Err(err) => err,
-            };
-        }
-
-        if let Some(id) = select_id {
-            if let Some(k) = self.state.contacts.iter().find(|k| k.id == *id).cloned() {
-                self.load_contact_into_editor(&k);
-            }
-        }
-
-        if add_type {
-            let t = self.new_crm_type.trim().to_string();
-            if !t.is_empty() {
-                if !self.state.contact_types.contains(&t) {
-                    self.state.contact_types.push(t.clone());
-                }
-                self.crm_type = t;
-                self.new_crm_type.clear();
-            }
-        }
-
-        if save_new && can_edit_contacts {
-            let actor_name = self
-                .state
-                .current_user()
-                .map(|u| u.name.clone())
-                .unwrap_or_else(|| "Unbekannt".into());
-            if let Some(case) = self.state.cases.iter_mut().find(|c| c.file_number == case_fnr) {
-                adjust_case_contact_counter(case, self.crm_medium, 1);
-                let packed_doc = pack_attachment(&self.crm_doc_category, &self.crm_attachment);
-                let new_entry = CrmContactEntry {
-                    id: new_contact_id(&actor_name, &case_fnr, &self.crm_note),
-                    file_number: case_fnr.clone(),
-                    date: self.crm_date.trim().into(),
-                    medium: self.crm_medium,
-                    contact_type: self.crm_type.clone(),
-                    minutes: self.crm_minutes,
-                    owner: actor_name,
-                    note: self.crm_note.trim_end_matches(['\r', '\n', ' ']).to_string(),
-                    attachment_path: packed_doc,
-                };
-                self.load_contact_into_editor(&new_entry);
-                self.state.contacts.push(new_entry);
-                self.crm_attachment.clear();
-                self.crm_note.clear();
-                self.state.status_msg = "CRM-Kontakt & Dokumentation gespeichert.".into();
-            }
-        }
-
-        if save_edit {
-            if let Some(ref id) = self.selected_contact_id {
-                if let Some(k) = self.state.contacts.iter_mut().find(|k| &k.id == id) {
-                    let old_med = k.medium;
-                    let new_med = self.edit_crm_medium;
-                    k.date = self.edit_crm_date.trim().to_string();
-                    k.medium = new_med;
-                    k.contact_type = self.edit_crm_type.clone();
-                    k.minutes = self.edit_crm_minutes;
-                    k.attachment_path =
-                        pack_attachment(&self.edit_crm_doc_category, &self.edit_crm_attachment);
-                    k.note = self.edit_crm_note.trim_end_matches(['\r', '\n', ' ']).to_string();
-
-                    if old_med != new_med {
-                        if let Some(c) = self
-                            .state
-                            .cases
-                            .iter_mut()
-                            .find(|c| c.file_number == k.file_number)
-                        {
-                            adjust_case_contact_counter(c, old_med, -1);
-                            adjust_case_contact_counter(c, new_med, 1);
-                        }
-                    }
-                    self.state.status_msg = "Einzelkontakt aktualisiert.".into();
-                }
-            }
-        }
-
-        if is_admin {
-            if let Some(id) = delete_id {
-            if let Some(pos) = self.state.contacts.iter().position(|k| k.id == id) {
-                let removed = self.state.contacts.remove(pos);
-                if let Some(c) = self
-                    .state
-                    .cases
-                    .iter_mut()
-                    .find(|c| c.file_number == removed.file_number)
-                {
-                    adjust_case_contact_counter(c, removed.medium, -1);
-                }
-                if self.selected_contact_id.as_deref() == Some(id.as_str()) {
-                    self.selected_contact_id = None;
-                }
-                self.state.status_msg = "Einzelkontakt gelöscht.".into();
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Kein Zugriff: Windows-Konto ist keinem Benutzer zugeordnet
-    // ---------------------------------------------------------------------------------------
+    /// Hinweisseite, wenn das Windows-Konto keiner Person zugeordnet ist.
     fn denied_screen(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme::BG_CANVAS).inner_margin(Margin::same(40.0)))
@@ -1918,483 +1001,7 @@ impl EvloApp {
             });
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Reiter „Fälle & CRM“:
-    //   1. Fallübersicht (inkl. Neuanlage & Admin-Löschfunktion)
-    //   2. Einzelfallansicht (inkl. fallbezogener Kontaktdokumentation nur im aktiven Fall)
-    // ---------------------------------------------------------------------------------------
-    fn cases_view(
-        &mut self,
-        ui: &mut Ui,
-        can_edit_cases: bool,
-        can_edit_contacts: bool,
-        actor_name: &str,
-        is_admin: bool,
-        visible: &[usize],
-        list_pane: bool,
-    ) {
-        let mut create_case = false;
-        let mut picked_case_idx: Option<usize> = None;
-        let mut open_crm_case_idx: Option<usize> = None;
-        let mut delete_case_fnr: Option<String> = None;
-        let mut pick_free_fnr = false;
-        let mut reassign_change: Option<(String, String)> = None;
-
-        let sort_by_fnr_id = egui::Id::new(format!("home_cases_sort_by_fnr_{}", self.windows_user));
-        let sort_by_fnr = ui
-            .ctx()
-            .memory(|m| m.data.get_temp::<bool>(sort_by_fnr_id))
-            .unwrap_or(false);
-
-        // Sortierte Sicht auf die sichtbaren Fälle (Datum oder Aktenzeichen)
-        let mut ordered: Vec<usize> = visible.to_vec();
-        let cases_ref = &self.state.cases;
-        ordered.sort_by(|&a, &b| {
-            let ca = &cases_ref[a];
-            let cb = &cases_ref[b];
-            let ord = if sort_by_fnr {
-                ca.file_number.cmp(&cb.file_number)
-            } else {
-                ca.first_contact_date
-                    .cmp(&cb.first_contact_date)
-                    .then_with(|| ca.file_number.cmp(&cb.file_number))
-            };
-            if self.sort_newest_first {
-                ord.reverse()
-            } else {
-                ord
-            }
-        });
-
-        if list_pane {
-        card(ui, |ui| {
-            card_header(
-                ui,
-                "Fälle",
-                "Doppelklick öffnet Kontakte",
-            );
-
-            ui.horizontal(|ui| {
-                ui.label(bold(format!("Fallliste ({})", ordered.len())).size(14.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let modes = [true, false];
-                    let prev_sort = self.sort_newest_first;
-                    select(
-                        ui,
-                        "case_sort_dir",
-                        215.0,
-                        &mut self.sort_newest_first,
-                        &modes,
-                        |newest| {
-                            if *newest {
-                                "Neueste zuerst (absteigend)".to_string()
-                            } else {
-                                "1 bis .. (aufsteigend)".to_string()
-                            }
-                        },
-                    );
-                    if self.sort_newest_first != prev_sort {
-                        ui.ctx().memory_mut(|m| m.data.insert_temp(sort_by_fnr_id, false));
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt("home_cases_table_scroll")
-                .max_height(ui.available_height() * 0.6)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for idx in ordered.iter().copied() {
-                        let c = &self.state.cases[idx];
-                        let status = if c.end_date.trim().is_empty() { "aktiv" } else { "beendet" };
-                        let text = format!(
-                            "{}  ·  {}\n{}  ·  {}  ·  {}",
-                            c.file_number,
-                            case_overview_name(c),
-                            format_date_de(&c.first_contact_date),
-                            status,
-                            c.owner
-                        );
-                        let resp = ui.add_sized(
-                            [ui.available_width(), 38.0],
-                            egui::SelectableLabel::new(self.selected_case_idx == idx, text),
-                        );
-                        if resp.clicked() {
-                            picked_case_idx = Some(idx);
-                        }
-                        if resp.double_clicked() {
-                            open_crm_case_idx = Some(idx);
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button("Kontakte öffnen").clicked() {
-                                open_crm_case_idx = Some(idx);
-                                ui.close_menu();
-                            }
-                            if is_admin && ui.button("Fall löschen").clicked() {
-                                self.confirm_case_delete = Some(c.file_number.clone());
-                                ui.close_menu();
-                            }
-                        });
-                    }
-                });
-
-            if can_edit_cases {
-                ui.add_space(10.0);
-                egui::CollapsingHeader::new(bold("Neuen Fall anlegen").size(13.5))
-                    .id_salt("new_case_section")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        let new_cells = vec![
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Aktenzeichen", |ui| {
-                                    ui.horizontal(|ui| {
-                                        let btn_w = 52.0;
-                                        let sp = ui.spacing().item_spacing.x;
-                                        text_input(
-                                            ui,
-                                            "new_fnr",
-                                            &mut self.new_file_number,
-                                            (cw - btn_w - sp).max(80.0),
-                                            "VL-2026-001",
-                                            false,
-                                        );
-                                        if button(ui, "Frei")
-                                            .on_hover_text("Nächstes freies Aktenzeichen vorschlagen")
-                                            .clicked()
-                                        {
-                                            pick_free_fnr = true;
-                                        }
-                                    });
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Vorname *", |ui| {
-                                    text_input(ui, "new_first_name", &mut self.new_child_first_name, cw, "Pflichtfeld", false);
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Nachname *", |ui| {
-                                    text_input(ui, "new_last_name", &mut self.new_child_last_name, cw, "Pflichtfeld", false);
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Stadtteil / Bezirk", |ui| {
-                                    text_input(
-                                        ui,
-                                        "new_district",
-                                        &mut self.new_district,
-                                        cw,
-                                        "z. B. Mitte",
-                                        false,
-                                    );
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Datum Erstkontakt", |ui| {
-                                    w::date_input(ui, "new_first_date", &mut self.new_first_date, cw, false);
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Geschlecht", |ui| {
-                                    select(
-                                        ui,
-                                        "new_gender",
-                                        cw,
-                                        &mut self.new_gender,
-                                        &Gender::ALL,
-                                        |g| g.label().to_string(),
-                                    );
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Alter (Erstkontakt)", |ui| {
-                                    number_input(ui, "new_age", cw, &mut self.new_age, 99);
-                                })
-                            }),
-                            cell(1, |ui, cw| {
-                                field(ui, cw, "Grundanliegen", |ui| {
-                                    select(
-                                        ui,
-                                        "new_basic_req",
-                                        cw,
-                                        &mut self.new_basic_request,
-                                        &BasicRequest::ALL,
-                                        |r| r.label().to_string(),
-                                    );
-                                })
-                            }),
-                        ];
-                        grid(ui, 190.0, 12.0, 10.0, new_cells);
-                        ui.add_space(6.0);
-                        let [a, b, c, d, e] = &mut self.new_profile;
-                        let [f, g, h, i] = &mut self.new_imp;
-                        profile_fields(ui, "new_profile", [a, b, c, d, e], [f, g, h, i]);
-                        ui.add_space(6.0);
-                        let complete = !self.new_child_first_name.trim().is_empty()
-                            && !self.new_child_last_name.trim().is_empty();
-                        if !complete {
-                            ui.label("* Vorname und Nachname sind Pflicht.");
-                        }
-                        ui.add_enabled_ui(complete, |ui| {
-                            if primary_button(ui, "+ Fall anlegen").clicked() {
-                                create_case = true;
-                            }
-                        });
-                    });
-            }
-        });
-        }
-
-        // Falldetails & Leistungsgruppen für den ausgewählten Fall
-        if !list_pane && !ordered.is_empty() && self.selected_case_idx < self.state.cases.len() {
-            let selected_fnr = self.state.cases[self.selected_case_idx].file_number.clone();
-            let selected_contacts_count = self
-                .state
-                .contacts
-                .iter()
-                .filter(|k| k.file_number == selected_fnr)
-                .count();
-            let all_users: Vec<String> = self.state.users.iter().map(|u| u.name.clone()).collect();
-            let can_edit_selected = can_edit_cases
-                && self.state.cases[self.selected_case_idx].editable_by(is_admin, actor_name);
-
-            card(ui, |ui| {
-                let c = &mut self.state.cases[self.selected_case_idx];
-                card_header(
-                    ui,
-                    &format!("Falldetails · {}", c.file_number),
-                    "Vollständige Übersicht, Zuständigkeit und Leistungsgruppen",
-                );
-
-                if is_admin {
-                    let mut owner_sel = c.owner.clone();
-                    let is_ended = !c.end_date.trim().is_empty();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(semibold("Zuständiger Lotse:"));
-                        select(ui, ("case_owner", &c.file_number), 200.0, &mut owner_sel, &all_users, |n| {
-                            n.clone()
-                        });
-                        if owner_sel != c.owner {
-                            reassign_change = Some((c.file_number.clone(), owner_sel));
-                        }
-                        if is_ended && button(ui, "Fall wieder aktivieren").clicked() {
-                            reassign_change = Some((c.file_number.clone(), "__REACTIVATE__".into()));
-                        }
-                    });
-                    ui.add_space(6.0);
-                }
-
-                render_full_case_view(ui, c, selected_contacts_count);
-
-                ui.add_space(8.0);
-                ui.add_enabled_ui(can_edit_selected, |ui| {
-                    ui.label(bold("Angaben zur Person bearbeiten").size(13.5));
-                    if profile_fields(
-                        ui,
-                        "edit_profile",
-                        [&mut c.custody_info, &mut c.nationality, &mut c.institution_visit, &mut c.contacted_by, &mut c.access_via],
-                        [&mut c.imp_physical, &mut c.imp_mental, &mut c.imp_psych, &mut c.imp_sensory],
-                    ) {
-                        self.engine.force_sync = true;
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.add_enabled_ui(can_edit_selected, |ui| {
-                    ui.label(bold("Leistungsgruppen bearbeiten").size(13.5));
-                    ui.add_space(4.0);
-                    let lg_cells = vec![
-                        cell(1, |ui, cw| {
-                            w::lg_box(ui, cw, "Medizinische Reha", "lg_med", &mut c.med_reha)
-                        }),
-                        cell(1, |ui, cw| {
-                            w::lg_box(ui, cw, "Teilhabe Arbeit", "lg_work", &mut c.work_rehab)
-                        }),
-                        cell(1, |ui, cw| {
-                            w::lg_box(ui, cw, "Teilhabe Bildung", "lg_edu", &mut c.edu_rehab)
-                        }),
-                        cell(1, |ui, cw| {
-                            w::lg_box(ui, cw, "Soziale Teilhabe", "lg_social", &mut c.social_rehab)
-                        }),
-                    ];
-                    grid(ui, 290.0, 12.0, 10.0, lg_cells);
-                });
-            });
-        }
-
-        if let Some((fnr, new_owner)) = reassign_change {
-            if is_admin {
-                if let Some(c) = self.state.cases.iter_mut().find(|c| c.file_number == fnr) {
-                    if new_owner == "__REACTIVATE__" {
-                        c.end_date.clear();
-                        c.end_reason.clear();
-                        self.engine.force_sync = true;
-                        self.state.status_msg = format!("Fall {fnr} wieder aktiviert.");
-                    } else {
-                        c.owner = new_owner.clone();
-                        self.engine.force_sync = true;
-                        self.state.status_msg = format!("Fall {fnr} dem Lotsen „{new_owner}“ zugewiesen.");
-                    }
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-
-        if list_pane {
-            if let Some(fnr) = self.confirm_case_delete.clone() {
-                egui::Window::new("Fall löschen")
-                    .collapsible(false)
-                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(ui.ctx(), |ui| {
-                        ui.label(format!("Fall {fnr} samt Kontakten endgültig löschen?"));
-                        ui.horizontal(|ui| {
-                            if ui.button("Löschen").clicked() {
-                                delete_case_fnr = Some(fnr.clone());
-                                self.confirm_case_delete = None;
-                            }
-                            if ui.button("Abbrechen").clicked() {
-                                self.confirm_case_delete = None;
-                            }
-                        });
-                    });
-            }
-        }
-        if let Some(fnr) = delete_case_fnr {
-            if is_admin {
-                if let Some(pos) = self.state.cases.iter().position(|c| c.file_number == fnr) {
-                    self.state.cases.remove(pos);
-                    self.state.contacts.retain(|k| k.file_number != fnr);
-                    self.engine.mark_case_deleted(&fnr);
-                    self.engine.force_sync = true;
-                    self.selected_case_idx = 0;
-                    self.selected_contact_id = None;
-                    self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
-                    self.state.status_msg = format!("Fall {fnr} und zugehörige Kontakte gelöscht.");
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-
-        if pick_free_fnr {
-            self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
-        }
-
-        if let Some(i) = picked_case_idx {
-            self.selected_case_idx = i;
-            self.selected_contact_id = None;
-        }
-
-        if let Some(i) = open_crm_case_idx {
-            self.selected_case_idx = i;
-            if let Some(c) = self.state.cases.get(i) {
-                let authorized = can_edit_contacts && c.editable_by(is_admin, actor_name);
-                if authorized {
-                    let fnr = c.file_number.clone();
-                    if let Some(first) = self
-                        .state
-                        .contacts
-                        .iter()
-                        .find(|k| k.file_number == fnr)
-                        .cloned()
-                    {
-                        self.load_contact_into_editor(&first);
-                    } else {
-                        self.selected_contact_id = None;
-                    }
-                    self.contact_window_open = true;
-                } else {
-                    let msg = format!(
-                        "Kein Zugriff auf CRM-Einträge zu Fall {} (Zuständig: {}).",
-                        c.file_number, c.owner
-                    );
-                    self.state.status_msg = msg.clone();
-                    show_message_box("Zugriff verweigert", &msg, true);
-                }
-            }
-        }
-
-        if create_case {
-            let fn_nr = self.new_file_number.trim().to_string();
-            if !can_edit_cases {
-                self.state.status_msg =
-                    "Neuanlage nicht möglich: Recht „Fälle pflegen“ fehlt.".into();
-            } else if fn_nr.is_empty() {
-                self.state.status_msg = "Bitte ein Aktenzeichen eingeben.".into();
-            } else if self.state.cases.iter().any(|c| c.file_number == fn_nr) {
-                let suggestion = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
-                self.new_file_number = suggestion.clone();
-                self.state.status_msg = format!("Aktenzeichen {fn_nr} existiert bereits – neuer Vorschlag: {suggestion}.");
-            } else {
-                let owner_val = if actor_name.trim().is_empty() || actor_name == "Unbekannt" {
-                    self.state
-                        .users
-                        .first()
-                        .map(|u| u.name.clone())
-                        .unwrap_or_else(|| "System".to_string())
-                } else {
-                    actor_name.to_string()
-                };
-                self.state.cases.push(CaseRecord {
-                    file_number: fn_nr.clone(),
-                    district: self.new_district.trim().into(),
-                    gender: self.new_gender,
-                    age_at_first_contact: Some(self.new_age),
-                    custody_info: self.new_profile[0].clone(),
-                    nationality: self.new_profile[1].clone(),
-                    institution_visit: self.new_profile[2].clone(),
-                    first_contact_date: self.new_first_date.trim().into(),
-                    contacted_by: self.new_profile[3].clone(),
-                    access_via: self.new_profile[4].clone(),
-                    basic_request: self.new_basic_request,
-                    first_contact_locked: true,
-                    imp_physical: self.new_imp[0],
-                    imp_mental: self.new_imp[1],
-                    imp_psych: self.new_imp[2],
-                    imp_sensory: self.new_imp[3],
-                    med_reha: LeistungsGruppeState::default(),
-                    work_rehab: LeistungsGruppeState::default(),
-                    edu_rehab: LeistungsGruppeState::default(),
-                    social_rehab: LeistungsGruppeState::default(),
-                    contacts_phone: 0,
-                    contacts_personal: 0,
-                    contacts_written: 0,
-                    end_date: String::new(),
-                    end_reason: String::new(),
-                    owner: owner_val,
-                    child_first_name: self.new_child_first_name.trim().into(),
-                    child_last_name: self.new_child_last_name.trim().into(),
-                    family_address: String::new(),
-                    family_phone: String::new(),
-                    family_email: String::new(),
-                    responsible_office: String::new(),
-                    office_contact_person: String::new(),
-                    office_file_number: String::new(),
-                    office_phone: String::new(),
-                    office_email: String::new(),
-                    third_party_name: String::new(),
-                    third_party_role: String::new(),
-                    third_party_phone: String::new(),
-                    third_party_email: String::new(),
-                    start_phase: "Erstkontakt / Klärung".into(),
-                });
-                let new_idx = self.state.cases.len() - 1;
-                self.selected_case_idx = new_idx;
-                self.selected_contact_id = None;
-                self.engine.force_sync = true;
-                self.new_file_number = next_free_file_number(&self.state.cases, &self.new_first_date, self.state.active_user_id);
-                self.new_child_first_name.clear();
-                self.new_child_last_name.clear();
-                self.new_profile = std::array::from_fn(|_| KA.to_string());
-                self.new_imp = [false; 4];
-                self.state.status_msg = format!("Fall {fn_nr} angelegt.");
-                ui.ctx().request_repaint();
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Reiter „Statistik & Bericht“
-    // ---------------------------------------------------------------------------------------
+    /// Register „Statistik & Bericht“.
     fn stats_view(&mut self, ui: &mut Ui, is_admin: bool, actor_name: &str) {
         let owner_filter: Option<&str> = if is_admin { None } else { Some(actor_name) };
         let stats = self.state.compute_period_statistics_for(owner_filter);
@@ -2488,328 +1095,4 @@ impl EvloApp {
         grid(ui, 280.0, 14.0, 14.0, cards);
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Reiter „Rechteverwaltung“
-    // ---------------------------------------------------------------------------------------
-    /// Rückfrage beim Entfernen einer Person, die noch Fälle hat: Fälle übertragen.
-    fn delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.pending_delete else {
-            return;
-        };
-        let Some(user) = self.state.users.iter().find(|u| u.id == id).cloned() else {
-            self.pending_delete = None;
-            return;
-        };
-        let owned = self.state.cases.iter().filter(|c| c.owner == user.name).count();
-        let targets: Vec<(u32, String)> = self
-            .state
-            .users
-            .iter()
-            .filter(|u| u.id != id)
-            .map(|u| (u.id, u.name.clone()))
-            .collect();
-        let mut cancel = false;
-        let mut confirm = false;
-        egui::Window::new("Person entfernen")
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_max_width(430.0);
-                ui.label(format!(
-                    "{} hat noch {} Fall/Fälle. Die Fälle müssen vor dem Entfernen an eine andere Person übertragen werden.",
-                    user.name, owned
-                ));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(semibold("Übertragen an:"));
-                    select(
-                        ui,
-                        "reassign_target",
-                        220.0,
-                        &mut self.reassign_to,
-                        &targets.iter().map(|t| t.0).collect::<Vec<_>>(),
-                        |tid| {
-                            targets
-                                .iter()
-                                .find(|t| t.0 == *tid)
-                                .map(|t| t.1.clone())
-                                .unwrap_or_default()
-                        },
-                    );
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "Abbrechen").clicked() {
-                        cancel = true;
-                    }
-                    if primary_button(ui, "Übertragen und entfernen").clicked() {
-                        confirm = true;
-                    }
-                });
-            });
-        if cancel {
-            self.pending_delete = None;
-        }
-        if confirm {
-            if let Some((_, target_name)) = targets.iter().find(|t| t.0 == self.reassign_to) {
-                for c in self.state.cases.iter_mut().filter(|c| c.owner == user.name) {
-                    c.owner = target_name.clone();
-                }
-                self.state.users.retain(|u| u.id != id);
-                self.state.status_msg = format!(
-                    "{} entfernt, {} Fall/Fälle an {} übertragen.",
-                    user.name, owned, target_name
-                );
-            }
-            self.pending_delete = None;
-        }
-    }
-
-    fn permissions_view(&mut self, ui: &mut Ui) {
-        if !self.admin_unlocked {
-            card(ui, |ui| {
-                card_header(
-                    ui,
-                    "Rechteverwaltung entsperren",
-                    "Geschützter Bereich für Rollen-, Benutzer- und Passwortverwaltung",
-                );
-                let mut unlock = false;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.label("Admin-Passwort:");
-                    let resp = text_input(
-                        ui,
-                        "admin_pw",
-                        &mut self.password_input,
-                        220.0,
-                        "",
-                        true,
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if primary_button(ui, "Entsperren").clicked() || enter {
-                        unlock = true;
-                    }
-                });
-                if unlock {
-                    if self.state.verify_admin_password(&self.password_input) {
-                        self.admin_unlocked = true;
-                        self.state.status_msg = "Rechteverwaltung entsperrt.".into();
-                    } else {
-                        self.state.status_msg = "Ungültiges Admin-Passwort.".into();
-                    }
-                    self.password_input.clear();
-                }
-            });
-            return;
-        }
-
-        let mut lock = false;
-        let mut add_user = false;
-        let mut set_pw = false;
-        let mut delete_req: Option<u32> = None;
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(bold("Benutzer & Einzelrechte").size(16.0));
-                    ui.label(
-                        RichText::new("Windows-Kennungen und Berechtigungen verwalten")
-                            .size(12.5)
-                            .color(TEXT_MUTED),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if button(ui, "Bereich sperren").clicked() {
-                        lock = true;
-                    }
-                });
-            });
-            ui.add_space(8.0);
-
-            let admins_n = self.state.users.iter().filter(|u| u.role == Role::Admin).count();
-            let lotsen_n = self.state.users.iter().filter(|u| u.role == Role::Lotse).count();
-            ui.label(
-                RichText::new(format!(
-                    "Lotsen: {lotsen_n} von höchstens {MAX_LOTSEN} (mindestens 1)  ·  Teamleitung: {admins_n}"
-                ))
-                .size(13.0)
-                .color(TEXT_MUTED),
-            );
-            for v in user_rule_violations(&self.state.users) {
-                ui.label(RichText::new(format!("⚠ {v}")).size(13.0).color(ACCENT_RED));
-            }
-            ui.add_space(4.0);
-
-            let lotsen_full = lotsen_n >= MAX_LOTSEN;
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
-                text_input(
-                    ui,
-                    "nu_name",
-                    &mut self.new_user_name,
-                    190.0,
-                    "Anzeigename",
-                    false,
-                );
-                text_input(
-                    ui,
-                    "nu_win",
-                    &mut self.new_user_win_username,
-                    170.0,
-                    "Windows-Kennung",
-                    false,
-                );
-                select(
-                    ui,
-                    "nu_role",
-                    145.0,
-                    &mut self.new_user_role,
-                    &[Role::Lotse, Role::Admin],
-                    |r| r.label().to_string(),
-                );
-                let blocked = lotsen_full && self.new_user_role == Role::Lotse;
-                ui.add_enabled_ui(!blocked, |ui| {
-                    if primary_button(ui, "+ Person anlegen").clicked() {
-                        add_user = true;
-                    }
-                });
-                if blocked {
-                    ui.label(
-                        RichText::new(format!("Maximal {MAX_LOTSEN} Lotsen erreicht"))
-                            .size(12.5)
-                            .color(STATUS_AMBER),
-                    );
-                }
-            });
-            ui.add_space(8.0);
-
-            ui.spacing_mut().item_spacing.y = 8.0;
-            let active_id = self.state.active_user_id;
-            for u in self.state.users.iter_mut() {
-                let delete_block: Option<&str> = if u.id == active_id {
-                    Some("Das eigene Konto kann nicht entfernt werden")
-                } else if u.role == Role::Admin && admins_n <= 1 {
-                    Some("Die letzte Teamleitung kann nicht entfernt werden")
-                } else if u.role == Role::Lotse && lotsen_n <= 1 {
-                    Some("Mindestens ein Lotse muss bleiben")
-                } else {
-                    None
-                };
-                w::user_row_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        text_input(ui, ("user_name", u.id), &mut u.name, 170.0, "Name", false);
-                        select(
-                            ui,
-                            ("user_role", u.id),
-                            145.0,
-                            &mut u.role,
-                            &[Role::Lotse, Role::Admin],
-                            |r| r.label().to_string(),
-                        );
-                        ui.label(RichText::new("Windows-Kennung:").size(13.0).color(TEXT_MUTED));
-                        text_input(
-                            ui,
-                            ("win_user", u.id),
-                            &mut u.windows_username,
-                            150.0,
-                            "z. B. m.muster",
-                            false,
-                        );
-                        ui.checkbox(&mut u.perms.can_edit_cases, "Fälle pflegen");
-                        ui.checkbox(&mut u.perms.can_edit_contacts, "CRM-Kontakte");
-                        ui.checkbox(&mut u.perms.can_manage_users, "Rechte verwalten");
-                        ui.add_enabled_ui(delete_block.is_none(), |ui| {
-                            let r = button(ui, "Entfernen");
-                            if r.clicked() {
-                                delete_req = Some(u.id);
-                            }
-                        })
-                        .response
-                        .on_disabled_hover_text(delete_block.unwrap_or(""));
-                    });
-                });
-            }
-
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(
-                    "Die Anmeldung erfolgt über das Windows-Konto. Alle sehen die Fallübersicht; Lotsen öffnen und bearbeiten \
-                     nur ihre eigenen Fälle, die Teamleitung alle. Wer lesen und schreiben darf, bestimmen die Windows-Berechtigungen des Laufwerks.",
-                )
-                .size(12.5)
-                .color(TEXT_MUTED),
-            );
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                ui.label(bold("Neues Admin-Passwort:").size(15.0));
-                text_input(ui, "new_admin_pw", &mut self.new_admin_password, 220.0, "", true);
-                if button(ui, "Passwort setzen").clicked() {
-                    set_pw = true;
-                }
-            });
-        });
-
-        if lock {
-            self.admin_unlocked = false;
-            self.state.status_msg = "Rechteverwaltung gesperrt.".into();
-        }
-        if add_user && !self.new_user_name.trim().is_empty() {
-            let next_id = self.state.users.iter().map(|u| u.id).max().unwrap_or(0) + 1;
-            let is_admin = self.new_user_role == Role::Admin;
-            let candidate = UserAccount {
-                id: next_id,
-                name: self.new_user_name.trim().into(),
-                windows_username: self.new_user_win_username.trim().to_lowercase(),
-                role: self.new_user_role,
-                perms: Permissions {
-                    can_manage_users: is_admin,
-                    can_edit_contacts: true,
-                    can_edit_cases: true,
-                    can_export_excel: true,
-                },
-            };
-            let mut test_list = self.state.users.clone();
-            test_list.push(candidate.clone());
-            match user_rule_violations(&test_list).into_iter().next() {
-                Some(problem) => self.state.status_msg = problem,
-                None => {
-                    self.state.users.push(candidate);
-                    self.new_user_name.clear();
-                    self.new_user_win_username.clear();
-                    self.state.status_msg = "Person angelegt.".into();
-                }
-            }
-        }
-        if let Some(id) = delete_req {
-            if let Some(u) = self.state.users.iter().find(|u| u.id == id).cloned() {
-                let owned = self.state.cases.iter().filter(|c| c.owner == u.name).count();
-                if owned == 0 {
-                    self.state.users.retain(|x| x.id != id);
-                    self.state.status_msg = format!("{} wurde entfernt.", u.name);
-                } else {
-                    self.pending_delete = Some(id);
-                    self.reassign_to = self
-                        .state
-                        .users
-                        .iter()
-                        .find(|x| x.id != id && x.role == Role::Lotse)
-                        .or_else(|| self.state.users.iter().find(|x| x.id != id))
-                        .map(|x| x.id)
-                        .unwrap_or(0);
-                }
-            }
-        }
-        self.delete_dialog(ui.ctx());
-        if set_pw && !self.new_admin_password.is_empty() {
-            self.state.set_admin_password(&self.new_admin_password);
-            self.new_admin_password.clear();
-            self.state.status_msg = "Admin-Passwort aktualisiert.".into();
-        }
-    }
 }

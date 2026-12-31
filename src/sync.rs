@@ -33,28 +33,34 @@ pub enum SyncStatus {
     NoAccess(String),
 }
 
+/// Datensatz als JSON-Text; so steht er auch in der Datenbank.
 fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// Macht aus einem Fehler eine verständliche Meldung.
 fn e<E: std::fmt::Display>(x: E) -> String {
     format!("Datenbank: {x}")
 }
 
+/// Erkennt, ob eine Meldung auf fehlende Windows-Rechte zurückgeht.
 pub fn is_denied(msg: &str) -> bool {
     ["(os error 5)", "Zugriff verweigert", "Permission denied", "Access is denied", "readonly database"]
         .iter()
         .any(|p| msg.contains(p))
 }
 
+/// Ordner einer Person im Datenordner.
 pub fn lotse_dir(root: &str, id: u32) -> PathBuf {
     Path::new(root).join(format!("lotse_{id}"))
 }
 
+/// Pfad der Datenbank mit Personen und Einstellungen.
 fn team_db(root: &str) -> PathBuf {
     Path::new(root).join("stammdaten").join("team.db")
 }
 
+/// Öffnet eine Datenbank nur zum Lesen.
 fn open_read(p: &Path) -> Result<Connection, String> {
     let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(e)?;
     c.busy_timeout(Duration::from_secs(5)).map_err(e)?;
@@ -77,6 +83,7 @@ const TEAM_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY K
 const CASE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS cases(id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY, data TEXT NOT NULL);";
 
+/// Liest alle Zeilen einer Abfrage und wandelt das JSON zurück.
 fn rows<T: DeserializeOwned>(c: &Connection, sql: &str) -> Result<Vec<T>, String> {
     let mut st = c.prepare(sql).map_err(e)?;
     let texts = st.query_map([], |r| r.get::<_, String>(0)).map_err(e)?;
@@ -167,6 +174,7 @@ fn put(dir: &Path, table: &str, id: &str, data: Option<String>) -> Result<(), St
     tx.commit().map_err(e)
 }
 
+/// Schreibt Personen und Einstellungen (darf nur die Teamleitung).
 fn write_team(state: &AppState) -> Result<(), String> {
     let mut c = open_write(&team_db(&state.data_dir), TEAM_SCHEMA)?;
     let tx = c
@@ -187,6 +195,7 @@ fn write_team(state: &AppState) -> Result<(), String> {
     tx.commit().map_err(e)
 }
 
+/// Ordner des Lotsen, dem ein Fall gehört.
 fn owner_dir(state: &AppState, owner: &str) -> PathBuf {
     let id = state
         .users
@@ -245,15 +254,18 @@ pub struct SyncEngine {
     pub notice: Option<String>,
 }
 
+/// Vergleichswert, um Änderungen an Personen und Einstellungen zu erkennen.
 fn team_sig(s: &AppState) -> String {
     json(&(&s.users, &s.contact_types, &s.admin_password_hash))
 }
 
+/// Uhrzeit für die Statusleiste.
 fn now_label() -> String {
     chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 impl SyncEngine {
+    /// Liest beim Programmstart den gemeinsamen Stand.
     pub fn start(state: &mut AppState) -> Self {
         let now = Instant::now();
         state.ensure_contact_ids();
@@ -287,6 +299,7 @@ impl SyncEngine {
         s
     }
 
+    /// Merkt sich den Stand, mit dem spätere Änderungen verglichen werden.
     fn baseline(&mut self, state: &AppState) {
         self.base_cases = state.cases.iter().map(|c| (c.file_number.clone(), json(c))).collect();
         self.base_contacts = state.contacts.iter().map(|k| (k.id.clone(), json(k))).collect();
@@ -327,6 +340,7 @@ impl SyncEngine {
         }
     }
 
+    /// Vormerken: Fall beim nächsten Abgleich aus der Datenbank löschen.
     pub fn mark_case_deleted(&mut self, file_number: &str) {
         self.deleted_cases.insert(file_number.to_string());
         self.force_sync = true;
@@ -338,6 +352,7 @@ impl SyncEngine {
         self.force_sync = true;
     }
 
+    /// Kurzfassung aller ungespeicherten Änderungen; leer, wenn es keine gibt.
     fn signature(&self, state: &AppState) -> String {
         let cases: Vec<String> = state
             .cases
@@ -408,6 +423,8 @@ impl SyncEngine {
         before != json(&(&state.cases, &state.contacts, &state.users, &state.contact_types))
     }
 
+    /// Ein Abgleich: lesen, eigene Änderungen schreiben, neu lesen.
+    /// Nur geänderte Datensätze werden geschrieben.
     fn sync(&mut self, state: &mut AppState, actor: &str, is_admin: bool) -> Result<(), String> {
         state.ensure_contact_ids();
         let root = state.data_dir.clone();
