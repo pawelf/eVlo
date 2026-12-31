@@ -1,6 +1,6 @@
 [package]
 name = "evlo"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "eVlo – Fachanwendung für Verfahrenslotsen (§ 10b SGB VIII)"
 publish = false
